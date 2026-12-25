@@ -75,8 +75,6 @@ class CameraSurveyController(
     private var framesWithOis = 0L
 
     /** What the camera reports it is doing, not what was asked for. -1 = nothing reported yet. */
-    @Volatile var reportedEis = -1
-        private set
     @Volatile var reportedOis = -1
         private set
     @Volatile var exposureNs = 0L
@@ -248,7 +246,7 @@ class CameraSurveyController(
                     }
                 }
             )
-            // Stabilisation is a session key on this phone: set only per frame, it is ignored and EIS stays on.
+            // The phone lists stabilisation and frame rate as session settings, so give them at creation too.
             cfg.sessionParameters = request
             camera.createCaptureSession(cfg)
         } catch (t: Throwable) {
@@ -380,7 +378,6 @@ class CameraSurveyController(
             val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
             val sens = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
             val phys = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: ""
-            reportedEis = eis
             reportedOis = ois
             exposureNs = exp
             iso = sens
@@ -433,7 +430,8 @@ class CameraSurveyController(
             }
         }
 
-        // EIS off, so the picture moves rigidly with the IMU. Check reportedEis: the camera has the last word.
+        // EIS off, so the picture moves rigidly with the IMU. The OnePlus 13R reports EIS on whatever is
+        // asked for, but its video covers the full sensor width, so no EIS crop is applied (25 Dec 2026).
         req.set(
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF

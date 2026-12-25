@@ -53,6 +53,8 @@ class ImuLogger(context: Context) : SensorEventListener {
     private var gyroCountWindow = 0
     private var lastRateCalcMs = 0L
     @Volatile private var currentGyroHz = 0
+    @Volatile var lastGyroMs = 0L
+        private set
     @Volatile private var currentPitchDeg = 0f
     @Volatile private var currentRollDeg = 0f
     @Volatile private var currentYawDeg = 0f
@@ -171,6 +173,7 @@ class ImuLogger(context: Context) : SensorEventListener {
             Sensor.TYPE_GYROSCOPE -> {
                 gyroCountWindow++
                 val nowMs = SystemClock.elapsedRealtime()
+                lastGyroMs = nowMs
                 val dt = nowMs - lastRateCalcMs
                 if (dt >= 1000L) {
                     currentGyroHz = ((gyroCountWindow * 1000L) / dt).toInt()

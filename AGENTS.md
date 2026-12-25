@@ -5,7 +5,7 @@ Android Camera2 + GNSS + IMU synchronized road-survey recorder built for the One
 ## Architecture
 - Pure Kotlin Android app (`com.tony.roadsurvey`, minSdk 29, targetSdk 35).
 - All streams share one monotonic hardware clock (`SystemClock.elapsedRealtimeNanos()`):
-  - `video.mp4` + `frames.csv` (per-frame Camera2 `SENSOR_TIMESTAMP`, exposure, ISO, focal length, focus distance, rolling shutter skew, EIS/OIS state).
+  - `video_NNN.mp4` (MediaCodec, 2-minute segments) + `frames.csv` (every camera frame) + `video_frames.csv` (every encoded frame, joined by camera timestamp, never by row).
   - `gps.csv` (raw `GPS_PROVIDER`: lat, lon, WGS84 + MSL altitude, Doppler speed, bearing, accuracies, sat/L5 counts) + `gps_fused.csv`.
   - `gnss_raw.csv` (Google GnssLogger-format raw L1+L5 `GnssMeasurements` for optional PPK).
   - `gyro.csv`, `gyro_uncal.csv`, `accel.csv`, `mag.csv`, `orientation.csv` (`GAME_ROTATION_VECTOR` + `ROTATION_VECTOR`).
@@ -16,3 +16,4 @@ Android Camera2 + GNSS + IMU synchronized road-survey recorder built for the One
 - Requires JDK 17 (`JAVA_HOME`) and Android SDK 35 (`ANDROID_HOME`).
 - Build APK: `.\gradlew.bat assembleDebug` -> `app/build/outputs/apk/debug/app-debug.apk`.
 - Install over USB: `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+- Test the inspector: `C:/py/shared/Scripts/python.exe tools/test_inspect_survey.py`.

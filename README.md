@@ -7,11 +7,14 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 
 | File | Contents |
 |---|---|
-| `video.mp4` | H.265 HEVC / H.264 video (`4K30 HEVC` default ~12.6 GB/hr, `4K30 H264`, `4K60 HEVC`, `1080p 60`, `1080p 30`), **EIS forced OFF**, focus lock at infinity, optional OIS off, optional voice-note mic |
-| `frames.csv` | Per-frame `SENSOR_TIMESTAMP`, `elapsed_realtime_ns`, UTC, exposure, ISO, focal length, focus distance, rolling shutter skew, OIS/EIS state |
+| `video_000.mp4`, `video_001.mp4`, ... | Video in 2-minute files with no frames lost between them (`4K30 HEVC` default, about 13 GB/h). A crash can lose only the last file |
+| `audio.aac` | Voice notes; start time is in `session.json` |
+| `frames.csv` | Every camera frame: `SENSOR_TIMESTAMP`, exposure, ISO, focus, rolling shutter skew, OIS state, active physical camera |
+| `video_frames.csv` | Every frame that is really in the video files, with its camera timestamp. Join to `frames.csv` on time, **not** on row number |
+| `events.csv` | Camera restarts, stalls, GPS lost and back, IMU stalls, heat warnings |
 | `gps.csv` | Raw `GPS_PROVIDER` (no OS snapping): full-precision lat/lon, WGS84 & MSL altitude, Doppler speed/accuracy, bearing/accuracy, H/V accuracy, sat count & L5 dual-frequency sat count |
 | `gps_fused.csv` | Concurrent Android `FUSED_PROVIDER` stream |
-| `gnss_raw.csv` | Raw dual-frequency L1+L5 `GnssMeasurements` in Google GnssLogger CSV format (ready for RINEX/PPK) |
+| `gnss_raw.csv` | Raw dual-frequency L1+L5 `GnssMeasurements` in Google GnssLogger CSV format (PPK needs carrier phase, see below) |
 | `gyro.csv` / `gyro_uncal.csv` | High-rate calibrated + uncalibrated gyroscope (rad/s + bias) |
 | `accel.csv` | High-rate accelerometer (m/s²) |
 | `mag.csv` | High-rate magnetometer (µT) |
@@ -29,10 +32,23 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 3. On first launch, grant **Camera**, **Precise Location**, **Microphone** (for voice notes), and **Notifications** (foreground service).
 4. Set **Battery → Don't optimize** for *Road Survey* in OxygenOS settings for long drives.
 
+## Before a drive
+1. Developer options → **Force full GNSS measurements** ON. Without it this phone resets its GNSS clock every second and logs no carrier phase, so PPK is impossible.
+2. Turn the screen lock off or set a long timeout, and plug in power. 4K recording runs warm: keep the phone out of direct sun.
+3. Mount it in landscape. The HUD shows `up` (camera above the horizon) and `level` (picture tilt); aim for level 0.
+4. Outside, press REC and check the status line: about 30 fps, OIS off, `carrier phase` above 0.
+
+The phone beeps if the camera, video or IMU stops, or if it gets too hot. The camera reconnects by itself. Recording stops and saves when 1.5 GB of storage is left.
+
+## Known about the OnePlus 13R
+- It reports EIS on whatever is requested. Measured 25 Dec 2026: the video covers the full sensor width (scale 0.9365 against 0.9375 for no crop), so EIS is not applied.
+- OIS reports off when requested off, but the driver log still says enabled. Not yet settled: needs a recording with the phone being turned by hand, compared with the gyro.
+- The 2x telephoto is not available to other apps. Camera 0 reports nominal intrinsics; the calibrated ones are under `physical_sub_cameras` in `session.json` (id 2 = main, 3 = ultrawide).
+
 ## Pull & Inspect a Drive Session
 Tap **EXPORT** in the app to copy the latest session into `Download/RoadSurvey/<session>/` (visible directly over USB), or pull directly via ADB:
 ```powershell
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pull /sdcard/Android/data/com.tony.roadsurvey/files/surveys/ D:\Data\road-survey-cam\
 C:\py\shared\Scripts\python.exe tools\inspect_survey.py D:\Data\road-survey-cam\surveys\survey_YYYYMMDD_HHMMSS
 ```
-`inspect_survey.py` prints sync/accuracy stats and generates `frame_telemetry.csv` (interpolated GPS + speed + bearing + pitch/roll for every video frame) and `track.gpx`.
+`inspect_survey.py` says whether the drive is usable and writes `frame_telemetry.csv` (position, speed, bearing, camera pitch and roll for every video frame; `gps_ok` = 0 inside GPS gaps) and `track.gpx`. Test it with `tools/test_inspect_survey.py`.

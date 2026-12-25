@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
     private var lastThermal = 0
     private var gpsLost = false
     private var videoStalled = false
-    private var stabilisationWarned = false
+    private var imuStalled = false
     private var fpsMark = 0L to 0L
     private var measuredFps = 0.0
     private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }
@@ -317,7 +317,7 @@ class MainActivity : AppCompatActivity() {
         lastThermal = 0
         gpsLost = false
         videoStalled = false
-        stabilisationWarned = false
+        imuStalled = false
         videoRunning = false
         fpsMark = SystemClock.elapsedRealtime() to 0L
         measuredFps = 0.0
@@ -330,6 +330,8 @@ class MainActivity : AppCompatActivity() {
         // Start foreground service + GNSS + IMU first so video frames are bracketed by sensor data
         val useMic = settings.recordAudio && hasPermission(Manifest.permission.RECORD_AUDIO)
         RecordingForegroundService.start(this, sessionDir.name, useMic)
+        imuLogger.startMonitoring()
+        gnssLogger.startMonitoring()
         imuLogger.startRecording(sessionDir)
         gnssLogger.startRecording(sessionDir, settings.logRawGnss)
 
@@ -538,17 +540,17 @@ class MainActivity : AppCompatActivity() {
             fpsMark = now to n
         }
         if (now - cameraController.lastFrameArrivalMs > 1500L) return // leave the camera error on show
-        val eisOn = cameraController.reportedEis > 0
         val oisOn = cameraController.reportedOis > 0
         val exp = cameraController.exposureNs
         val shutter = if (exp > 0) "1/${1_000_000_000L / exp}" else "--"
         val heat = if (lastThermal >= PowerManager.THERMAL_STATUS_SEVERE) " | PHONE HOT" else ""
+        val imu = if (imuStalled) " | NO IMU" else ""
         val text = String.format(
-            Locale.US, "%.1f fps | EIS %s OIS %s | %s ISO %d | carrier phase %d%s",
-            measuredFps, if (eisOn) "ON!" else "off", if (oisOn) "ON" else "off", shutter,
-            cameraController.iso, g.carrierPhaseSignals, heat
+            Locale.US, "%.1f fps | OIS %s | %s ISO %d | carrier phase %d%s%s",
+            measuredFps, if (oisOn) "ON" else "off", shutter,
+            cameraController.iso, g.carrierPhaseSignals, heat, imu
         )
-        val warn = eisOn || heat.isNotEmpty() || measuredFps < settings.videoPreset.fps * 0.9
+        val warn = imuStalled || heat.isNotEmpty() || measuredFps < settings.videoPreset.fps * 0.9
         showStatus(text, if (warn) R.color.status_warn else R.color.text_primary)
     }
 
@@ -566,9 +568,11 @@ class MainActivity : AppCompatActivity() {
             logEvent(if (stalled) "video stalled" else "video running again")
             if (stalled) alarm()
         }
-        if (!stabilisationWarned && cameraController.reportedEis > 0) {
-            stabilisationWarned = true
-            logEvent("camera reports EIS on")
+        val imuDead = SystemClock.elapsedRealtime() - imuLogger.lastGyroMs > 2000L
+        if (imuDead != imuStalled) {
+            imuStalled = imuDead
+            logEvent(if (imuDead) "imu stalled" else "imu running again")
+            if (imuDead) alarm()
         }
         val lost = !gnssLogger.hudSnapshot().hasFix
         if (lost != gpsLost) {
