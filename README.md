@@ -7,7 +7,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 
 | File | Contents |
 |---|---|
-| `video_000.mp4`, `video_001.mp4`, ... | Video in 2-minute files with no frames lost between them (`4K30 HEVC` default, about 13 GB/h). A crash can lose only the last file |
+| `video_000.mp4`, `video_001.mp4`, ... | Video in 2-minute files with no frames lost between them (`4K30 HEVC` default, about 16 GB/h). A crash can lose only the last file |
 | `audio.aac` | Voice notes; start time is in `session.json` |
 | `frames.csv` | Every camera frame: `SENSOR_TIMESTAMP`, exposure, ISO, focus, rolling shutter skew, OIS state, active physical camera |
 | `video_frames.csv` | Every frame that is really in the video files, with its camera timestamp. Join to `frames.csv` on time, **not** on row number |
@@ -38,7 +38,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 3. Mount it in landscape. The HUD shows `up` (camera above the horizon) and `level` (picture tilt); aim for level 0.
 4. Outside, press REC and check the status line: about 30 fps, OIS off, `carrier phase` above 0.
 
-The phone beeps if the camera, video or IMU stops, or if it gets too hot. The camera reconnects by itself. Recording stops and saves when 1.5 GB of storage is left.
+The phone beeps if the camera, video or IMU stops, or if it gets too hot. If another app takes the camera, it reconnects by itself once the camera is free (tested: 10 s gap, GPS and IMU kept recording). Recording stops and saves when 1.5 GB of storage is left.
 
 ## Known about the OnePlus 13R
 - It reports EIS on whatever is requested. Measured 25 Dec 2026: the video covers the full sensor width (scale 0.9365 against 0.9375 for no crop), so EIS is not applied.
