@@ -1,0 +1,13 @@
+<resources>
+    <color name="bg_dark">#0D1117</color>
+    <color name="hud_bg">#B80D1117</color>
+    <color name="btn_bg">#CC1E2633</color>
+    <color name="btn_active">#CC1E6F50</color>
+    <color name="rec_red">#E53935</color>
+    <color name="mark_amber">#F59E0B</color>
+    <color name="status_good">#22C55E</color>
+    <color name="status_warn">#F59E0B</color>
+    <color name="status_bad">#EF4444</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_muted">#94A3B8</color>
+</resources>

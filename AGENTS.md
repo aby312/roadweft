@@ -1,0 +1,18 @@
+# Road Survey Cam (`road-survey-cam`)
+
+Android Camera2 + GNSS + IMU synchronized road-survey recorder built for the OnePlus 13R (Android 15/16) to capture survey drives for building accurate sim tracks (e.g. `scenic-drive-nz`).
+
+## Architecture
+- Pure Kotlin Android app (`com.tony.roadsurvey`, minSdk 29, targetSdk 35).
+- All streams share one monotonic hardware clock (`SystemClock.elapsedRealtimeNanos()`):
+  - `video.mp4` + `frames.csv` (per-frame Camera2 `SENSOR_TIMESTAMP`, exposure, ISO, focal length, focus distance, rolling shutter skew, EIS/OIS state).
+  - `gps.csv` (raw `GPS_PROVIDER`: lat, lon, WGS84 + MSL altitude, Doppler speed, bearing, accuracies, sat/L5 counts) + `gps_fused.csv`.
+  - `gnss_raw.csv` (Google GnssLogger-format raw L1+L5 `GnssMeasurements` for optional PPK).
+  - `gyro.csv`, `gyro_uncal.csv`, `accel.csv`, `mag.csv`, `orientation.csv` (`GAME_ROTATION_VECTOR` + `ROTATION_VECTOR`).
+  - `markers.csv` (live one-tap `MARK` waypoints) and `session.json` (camera intrinsics, distortion, clock anchor, concurrent camera sets).
+- `tools/inspect_survey.py` verifies sync and generates per-frame interpolated `frame_telemetry.csv` and `track.gpx` using `C:/py/shared/Scripts/python.exe`.
+
+## Build
+- Requires JDK 17 (`JAVA_HOME`) and Android SDK 35 (`ANDROID_HOME`).
+- Build APK: `.\gradlew.bat assembleDebug` -> `app/build/outputs/apk/debug/app-debug.apk`.
+- Install over USB: `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
