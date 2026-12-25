@@ -51,7 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var imuStalled = false
     private var fpsMark = 0L to 0L
     private var measuredFps = 0.0
-    private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }
+    // Alarm volume, not media: media is often at 0, and then the driver would never hear it.
+    private val tone by lazy { ToneGenerator(AudioManager.STREAM_ALARM, 100) }
     private var currentSessionDir: File? = null
     private var lastCompletedSessionDir: File? = null
     private var markersWriter: BufferedCsvWriter? = null
