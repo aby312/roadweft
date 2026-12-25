@@ -1,6 +1,6 @@
 package com.tony.roadsurvey
 
-import android.media.MediaRecorder
+import android.media.MediaFormat
 
 enum class VideoPreset(
     val label: String,
@@ -8,13 +8,13 @@ enum class VideoPreset(
     val height: Int,
     val fps: Int,
     val bitrateBps: Int,
-    val encoder: Int
+    val mime: String
 ) {
-    UHD_30_HEVC("4K30 HEVC", 3840, 2160, 30, 28_000_000, MediaRecorder.VideoEncoder.HEVC),
-    UHD_30_H264("4K30 H264", 3840, 2160, 30, 50_000_000, MediaRecorder.VideoEncoder.H264),
-    UHD_60_HEVC("4K60 HEVC", 3840, 2160, 60, 45_000_000, MediaRecorder.VideoEncoder.HEVC),
-    FHD_60_H264("1080p 60", 1920, 1080, 60, 24_000_000, MediaRecorder.VideoEncoder.H264),
-    FHD_30_H264("1080p 30", 1920, 1080, 30, 14_000_000, MediaRecorder.VideoEncoder.H264);
+    UHD_30_HEVC("4K30 HEVC", 3840, 2160, 30, 28_000_000, MediaFormat.MIMETYPE_VIDEO_HEVC),
+    UHD_30_H264("4K30 H264", 3840, 2160, 30, 50_000_000, MediaFormat.MIMETYPE_VIDEO_AVC),
+    UHD_60_HEVC("4K60 HEVC", 3840, 2160, 60, 45_000_000, MediaFormat.MIMETYPE_VIDEO_HEVC),
+    FHD_60_H264("1080p 60", 1920, 1080, 60, 24_000_000, MediaFormat.MIMETYPE_VIDEO_AVC),
+    FHD_30_H264("1080p 30", 1920, 1080, 30, 14_000_000, MediaFormat.MIMETYPE_VIDEO_AVC);
 
     fun next(): VideoPreset {
         val values = entries

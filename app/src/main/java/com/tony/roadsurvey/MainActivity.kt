@@ -3,16 +3,21 @@ package com.tony.roadsurvey
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -37,6 +42,15 @@ class MainActivity : AppCompatActivity() {
 
     private var settings = SurveySettings()
     private var isRecording = false
+    private var videoRunning = false
+    private var eventsWriter: BufferedCsvWriter? = null
+    private var lastThermal = 0
+    private var gpsLost = false
+    private var videoStalled = false
+    private var stabilisationWarned = false
+    private var fpsMark = 0L to 0L
+    private var measuredFps = 0.0
+    private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }
     private var currentSessionDir: File? = null
     private var lastCompletedSessionDir: File? = null
     private var markersWriter: BufferedCsvWriter? = null
@@ -52,6 +66,15 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             updateHud()
             uiHandler.postDelayed(this, 250L)
+        }
+    }
+
+    /** Runs for the whole recording, also with the screen on another app. */
+    private val guardRunnable = object : Runnable {
+        override fun run() {
+            if (!isRecording) return
+            checkRecordingHealth()
+            uiHandler.postDelayed(this, 1000L)
         }
     }
 
@@ -84,8 +107,16 @@ class MainActivity : AppCompatActivity() {
         cameraController = CameraSurveyController(
             context = this,
             textureView = binding.texturePreview,
-            onError = { msg -> runOnUiThread { binding.tvSubHud.text = "ERR: $msg" } },
-            onStatus = { msg -> runOnUiThread { binding.tvSubHud.text = msg } }
+            onError = { msg ->
+                runOnUiThread {
+                    showStatus("ERR: $msg", R.color.status_bad)
+                    if (isRecording) {
+                        logEvent(msg)
+                        alarm()
+                    }
+                }
+            },
+            onStatus = { msg -> runOnUiThread { if (!isRecording) showStatus(msg) } }
         )
         cameraController.updateSettings(settings)
 
@@ -103,6 +134,16 @@ class MainActivity : AppCompatActivity() {
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
         }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isRecording) {
+                    Toast.makeText(this@MainActivity, "Recording: press STOP first", Toast.LENGTH_SHORT).show()
+                } else {
+                    finish()
+                }
+            }
+        })
 
         requestMissingPermissions()
         findLatestExistingSession()
@@ -138,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         imuLogger.stopMonitoring()
         gnssLogger.stopMonitoring()
         exportExecutor.shutdown()
+        tone.release()
         super.onDestroy()
     }
 
@@ -271,6 +313,20 @@ class MainActivity : AppCompatActivity() {
             "marker_index,elapsed_realtime_ns,utc_ms,lat_deg,lon_deg,alt_wgs84_m,speed_mps,label"
         )
 
+        eventsWriter = BufferedCsvWriter(File(sessionDir, "events.csv"), "elapsed_realtime_ns,utc_ms,event")
+        lastThermal = 0
+        gpsLost = false
+        videoStalled = false
+        stabilisationWarned = false
+        videoRunning = false
+        fpsMark = SystemClock.elapsedRealtime() to 0L
+        measuredFps = 0.0
+
+        // Set before anything can be paused or tapped twice.
+        isRecording = true
+        setSettingsButtonsEnabled(false)
+        binding.btnRecord.isEnabled = false
+
         // Start foreground service + GNSS + IMU first so video frames are bracketed by sensor data
         val useMic = settings.recordAudio && hasPermission(Manifest.permission.RECORD_AUDIO)
         RecordingForegroundService.start(this, sessionDir.name, useMic)
@@ -283,25 +339,31 @@ class MainActivity : AppCompatActivity() {
             hasMicPermission = hasPermission(Manifest.permission.RECORD_AUDIO),
             onStarted = {
                 runOnUiThread {
-                    isRecording = true
-                    setSettingsButtonsEnabled(false)
+                    videoRunning = true
+                    logEvent("recording started")
+                    writeSessionMetadata(sessionDir, "recording", 0L, 0L, 0L, 0L, emptyMap(), emptyMap())
+                    uiHandler.postDelayed(guardRunnable, 1000L)
+                    binding.btnRecord.isEnabled = true
                     binding.btnRecord.text = "STOP"
                     binding.btnRecord.setBackgroundColor(getColor(R.color.status_bad))
                     binding.btnMark.isEnabled = true
                     binding.btnMark.text = "MARK"
-                    binding.tvSubHud.text = "RECORDING -> ${sessionDir.name} (EIS OFF)"
                 }
             },
             onFailed = { err ->
-                imuLogger.stopRecording()
-                gnssLogger.stopRecording()
-                markersWriter?.close()
-                markersWriter = null
-                RecordingForegroundService.stop(this)
                 runOnUiThread {
+                    imuLogger.stopRecording()
+                    gnssLogger.stopRecording()
+                    markersWriter?.close()
+                    markersWriter = null
+                    eventsWriter?.close()
+                    eventsWriter = null
+                    RecordingForegroundService.stop(this)
                     isRecording = false
+                    currentSessionDir = null
                     setSettingsButtonsEnabled(true)
-                    binding.tvSubHud.text = "START FAILED: $err"
+                    binding.btnRecord.isEnabled = true
+                    showStatus("START FAILED: $err", R.color.status_bad)
                     Toast.makeText(this, err, Toast.LENGTH_LONG).show()
                 }
             }
@@ -311,13 +373,17 @@ class MainActivity : AppCompatActivity() {
     private fun stopSurveyRecording() {
         val sessionDir = currentSessionDir ?: return
         isRecording = false
+        uiHandler.removeCallbacks(guardRunnable)
 
-        val frameCount = cameraController.stopRecording(currentDisplayRotation())
+        val frameCount = cameraController.stopRecording()
         val imuCounts = imuLogger.stopRecording()
         val gnssCounts = gnssLogger.stopRecording()
         val markersTotal = markersWriter?.rowCount ?: 0L
         markersWriter?.close()
         markersWriter = null
+        logEvent("recording stopped")
+        eventsWriter?.close()
+        eventsWriter = null
 
         val stopElapsedNs = SystemClock.elapsedRealtimeNanos()
         val stopUtcMs = System.currentTimeMillis()
@@ -325,6 +391,7 @@ class MainActivity : AppCompatActivity() {
 
         writeSessionMetadata(
             sessionDir = sessionDir,
+            status = "complete",
             stopElapsedNs = stopElapsedNs,
             stopUtcMs = stopUtcMs,
             frameCount = frameCount,
@@ -372,6 +439,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun writeSessionMetadata(
         sessionDir: File,
+        status: String,
         stopElapsedNs: Long,
         stopUtcMs: Long,
         frameCount: Long,
@@ -380,7 +448,11 @@ class MainActivity : AppCompatActivity() {
         gnssCounts: Map<String, Long>
     ) {
         val json = JSONObject().apply {
-            put("schema_version", 1)
+            put("schema_version", 2)
+            put("status", status) // "recording" left behind means the app died mid-drive
+            put("display_rotation", currentDisplayRotation())
+            // Encoder timestamps may use the clock that stops in deep sleep; this is the difference.
+            put("boottime_minus_monotonic_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
             put("app", "RoadSurveyCam")
             put("session_id", sessionDir.name)
             put("device_manufacturer", Build.MANUFACTURER)
@@ -439,8 +511,8 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvImuHud.text = String.format(
             Locale.US,
-            "GYRO %dHz | P:%+.1f° R:%+.1f°",
-            i.gyroHz, i.pitchDeg, i.rollDeg
+            "IMU %dHz | up %+.1f° level %+.1f°",
+            i.gyroHz, i.cameraPitchDeg, i.cameraLevelDeg
         )
 
         val freeGb = freeStorageGb()
@@ -448,13 +520,93 @@ class MainActivity : AppCompatActivity() {
             val sec = ((SystemClock.elapsedRealtimeNanos() - recordStartElapsedNs) / 1_000_000_000L).coerceAtLeast(0L)
             val mm = sec / 60L
             val ss = sec % 60L
-            binding.tvRecHud.text = String.format(Locale.US, "● %02d:%02d | %.1f GB", mm, ss, freeGb)
+            binding.tvRecHud.text = String.format(Locale.US, "● %02d:%02d | %s | %d%%", mm, ss, timeLeft(freeGb), batteryPercent())
             binding.tvRecHud.setTextColor(getColor(R.color.status_bad))
+            updateRecordingStatus(g)
         } else {
-            binding.tvRecHud.text = String.format(Locale.US, "IDLE | %.1f GB", freeGb)
+            binding.tvRecHud.text = String.format(Locale.US, "IDLE | %s | %d%%", timeLeft(freeGb), batteryPercent())
             binding.tvRecHud.setTextColor(getColor(R.color.text_primary))
         }
     }
+
+    private fun updateRecordingStatus(g: GnssHudSnapshot) {
+        if (!videoRunning) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - fpsMark.first >= 1000L) {
+            val n = cameraController.videoFrames
+            measuredFps = (n - fpsMark.second) * 1000.0 / (now - fpsMark.first)
+            fpsMark = now to n
+        }
+        if (now - cameraController.lastFrameArrivalMs > 1500L) return // leave the camera error on show
+        val eisOn = cameraController.reportedEis > 0
+        val oisOn = cameraController.reportedOis > 0
+        val exp = cameraController.exposureNs
+        val shutter = if (exp > 0) "1/${1_000_000_000L / exp}" else "--"
+        val heat = if (lastThermal >= PowerManager.THERMAL_STATUS_SEVERE) " | PHONE HOT" else ""
+        val text = String.format(
+            Locale.US, "%.1f fps | EIS %s OIS %s | %s ISO %d | carrier phase %d%s",
+            measuredFps, if (eisOn) "ON!" else "off", if (oisOn) "ON" else "off", shutter,
+            cameraController.iso, g.carrierPhaseSignals, heat
+        )
+        val warn = eisOn || heat.isNotEmpty() || measuredFps < settings.videoPreset.fps * 0.9
+        showStatus(text, if (warn) R.color.status_warn else R.color.text_primary)
+    }
+
+    /** Things that quietly ruin a drive. Each is logged, and beeps because the driver is not looking. */
+    private fun checkRecordingHealth() {
+        if (freeStorageGb() < 1.5) {
+            stopSurveyRecording()
+            showStatus("STOPPED: phone storage full. Recording saved", R.color.status_bad)
+            alarm()
+            return
+        }
+        val stalled = SystemClock.elapsedRealtime() - cameraController.lastFrameArrivalMs > 2000L
+        if (stalled != videoStalled) {
+            videoStalled = stalled
+            logEvent(if (stalled) "video stalled" else "video running again")
+            if (stalled) alarm()
+        }
+        if (!stabilisationWarned && cameraController.reportedEis > 0) {
+            stabilisationWarned = true
+            logEvent("camera reports EIS on")
+        }
+        val lost = !gnssLogger.hudSnapshot().hasFix
+        if (lost != gpsLost) {
+            gpsLost = lost
+            logEvent(if (lost) "gps fix lost" else "gps fix back")
+        }
+        val thermal = (getSystemService(POWER_SERVICE) as PowerManager).currentThermalStatus
+        if (thermal != lastThermal) {
+            logEvent("thermal status $thermal")
+            if (thermal > lastThermal && thermal >= PowerManager.THERMAL_STATUS_SEVERE) alarm()
+            lastThermal = thermal
+        }
+    }
+
+    private fun logEvent(event: String) {
+        val line = "${SystemClock.elapsedRealtimeNanos()},${System.currentTimeMillis()},\"${event.replace('"', '\'')}\""
+        eventsWriter?.writeLine(line)
+        eventsWriter?.flush()
+    }
+
+    private fun alarm() {
+        try { tone.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 800) } catch (_: Throwable) {}
+    }
+
+    private fun showStatus(text: String, color: Int = R.color.text_primary) {
+        binding.tvSubHud.text = text
+        binding.tvSubHud.setTextColor(getColor(color))
+    }
+
+    /** Recording time the free storage allows at the chosen bitrate, with 20 % for encoder overshoot. */
+    private fun timeLeft(freeGb: Double): String {
+        val bytesPerSec = settings.videoPreset.bitrateBps / 8.0 * 1.2 + 150_000
+        val min = ((freeGb - 1.5).coerceAtLeast(0.0) * 1024 * 1024 * 1024 / bytesPerSec / 60).toInt()
+        return String.format(Locale.US, "%dh%02d left", min / 60, min % 60)
+    }
+
+    private fun batteryPercent(): Int =
+        (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
 
     private fun refreshControlLabels() {
         val lensLabel = if (cameraController.lensOptions.isNotEmpty()) {

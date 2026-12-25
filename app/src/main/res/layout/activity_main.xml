@@ -75,7 +75,7 @@
         android:paddingEnd="12dp"
         android:paddingTop="3dp"
         android:paddingBottom="3dp"
-        android:text="EIS OFF | Ready"
+        android:text="Starting camera..."
         android:textColor="@color/text_muted"
         android:textSize="11sp"
         android:fontFamily="monospace"

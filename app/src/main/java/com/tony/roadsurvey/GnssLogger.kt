@@ -3,6 +3,7 @@ package com.tony.roadsurvey
 import android.annotation.SuppressLint
 import android.content.Context
 import android.location.GnssMeasurement
+import android.location.GnssMeasurementRequest
 import android.location.GnssMeasurementsEvent
 import android.location.GnssStatus
 import android.location.Location
@@ -28,7 +29,8 @@ data class GnssHudSnapshot(
     val satsInView: Int,
     val l5SatsUsed: Int,
     val fixAgeMs: Long,
-    val rawMeasurementsCount: Long
+    val rawMeasurementsCount: Long,
+    val carrierPhaseSignals: Int
 )
 
 class GnssLogger(context: Context) {
@@ -52,6 +54,8 @@ class GnssLogger(context: Context) {
     @Volatile private var satsInView: Int = 0
     @Volatile private var l5SatsUsed: Int = 0
     @Volatile private var rawCount: Long = 0L
+    @Volatile private var carrierPhaseSats = 0
+    @Volatile private var carrierPhaseRows = 0L
 
     private val gpsListener = LocationListener { loc ->
         val nowNs = SystemClock.elapsedRealtimeNanos()
@@ -96,9 +100,13 @@ class GnssLogger(context: Context) {
 
     private val gnssMeasurementsCallback = object : GnssMeasurementsEvent.Callback() {
         override fun onGnssMeasurementsReceived(event: GnssMeasurementsEvent) {
+            val clock = event.clock
+            carrierPhaseSats = event.measurements.count {
+                it.accumulatedDeltaRangeState and GnssMeasurement.ADR_STATE_VALID != 0
+            }
             if (!recording || !logRawEnabled) return
             val writer = rawWriter ?: return
-            val clock = event.clock
+            carrierPhaseRows += carrierPhaseSats
             val utcMs = System.currentTimeMillis()
             val chipsetElapsedNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 clock.hasElapsedRealtimeNanos()
@@ -126,15 +134,14 @@ class GnssLogger(context: Context) {
         monitoring = true
 
         try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    0L,
-                    0f,
-                    gpsListener,
-                    ht.looper
-                )
-            }
+            // Registering while location is switched off is fine: fixes start when it is switched on.
+            locationManager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                0L,
+                0f,
+                gpsListener,
+                ht.looper
+            )
         } catch (_: Throwable) {
         }
 
@@ -157,7 +164,17 @@ class GnssLogger(context: Context) {
         }
 
         try {
-            locationManager.registerGnssMeasurementsCallback(gnssMeasurementsCallback, h)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Without full tracking the receiver sleeps between fixes, its clock resets every second and
+                // there is no carrier phase, so PPK is impossible.
+                locationManager.registerGnssMeasurementsCallback(
+                    GnssMeasurementRequest.Builder().setFullTracking(true).build(),
+                    { h.post(it) },
+                    gnssMeasurementsCallback
+                )
+            } else {
+                locationManager.registerGnssMeasurementsCallback(gnssMeasurementsCallback, h)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -190,6 +207,7 @@ class GnssLogger(context: Context) {
     fun startRecording(sessionDir: File, logRawGnss: Boolean) {
         logRawEnabled = logRawGnss
         rawCount = 0L
+        carrierPhaseRows = 0L
 
         gpsWriter = BufferedCsvWriter(
             File(sessionDir, "gps.csv"),
@@ -217,6 +235,7 @@ class GnssLogger(context: Context) {
         gpsWriter?.let { counts["gps_rows"] = it.rowCount; it.close() }
         fusedWriter?.let { counts["gps_fused_rows"] = it.rowCount; it.close() }
         rawWriter?.let { counts["gnss_raw_rows"] = it.rowCount; it.close() }
+        counts["gnss_carrier_phase_rows"] = carrierPhaseRows
         gpsWriter = null
         fusedWriter = null
         rawWriter = null
@@ -248,7 +267,8 @@ class GnssLogger(context: Context) {
             satsInView = satsInView,
             l5SatsUsed = l5SatsUsed,
             fixAgeMs = ageMs,
-            rawMeasurementsCount = rawCount
+            rawMeasurementsCount = rawCount,
+            carrierPhaseSignals = carrierPhaseSats
         )
     }
 

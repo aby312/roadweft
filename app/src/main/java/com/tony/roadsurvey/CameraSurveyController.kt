@@ -10,12 +10,12 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
-import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.media.MediaCodec
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -29,7 +29,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 class CameraSurveyController(
     private val context: Context,
@@ -42,11 +44,15 @@ class CameraSurveyController(
     private var bgHandler: Handler? = null
     private var bgExecutor: Executor? = null
 
+    // Everything below is touched only on bgHandler, except the @Volatile values read by the HUD.
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var mediaRecorder: MediaRecorder? = null
-    private var recorderSurface: Surface? = null
+    private var encoder: SegmentedVideoEncoder? = null
+    private var audio: MediaRecorder? = null
     private var previewSurface: Surface? = null
+    private var displayRotation = Surface.ROTATION_90
+    private var generation = 0
+    private var pendingStarted: (() -> Unit)? = null
 
     val lensOptions: List<CameraLensOption> = discoverRearLenses()
     var selectedLensIndex: Int = pickDefaultLensIndex(lensOptions)
@@ -59,13 +65,31 @@ class CameraSurveyController(
     var actualVideoSize: Size = Size(3840, 2160)
         private set
 
+    @Volatile private var wantOpen = false
     @Volatile private var recording = false
     @Volatile private var framesWriter: BufferedCsvWriter? = null
-    @Volatile private var frameCounter: Long = 0L
-    @Volatile var firstFrameSensorTimestampNs: Long = -1L
+    @Volatile private var frameCounter = 0L
+    private var firstFrameSensorTimestampNs = -1L
+    private var lastFrameSensorTimestampNs = -1L
+    private var framesWithEis = 0L
+    private var framesWithOis = 0L
+
+    /** What the camera reports it is doing, not what was asked for. -1 = nothing reported yet. */
+    @Volatile var reportedEis = -1
         private set
-    @Volatile var lastFrameSensorTimestampNs: Long = -1L
+    @Volatile var reportedOis = -1
         private set
+    @Volatile var exposureNs = 0L
+        private set
+    @Volatile var iso = 0
+        private set
+    @Volatile var activePhysicalId = ""
+        private set
+    @Volatile var lastFrameArrivalMs = 0L
+        private set
+    @Volatile var cameraRestarts = 0
+        private set
+    val videoFrames: Long get() = encoder?.frameCount ?: 0L
 
     fun startBackground() {
         if (bgThread != null) return
@@ -78,11 +102,19 @@ class CameraSurveyController(
     }
 
     fun stopBackground() {
-        closeCamera()
+        wantOpen = false
+        val h = bgHandler ?: return
+        runAndWait(h) { closeCamera() }
         bgThread?.quitSafely()
         bgThread = null
         bgHandler = null
         bgExecutor = null
+    }
+
+    private fun runAndWait(h: Handler, block: () -> Unit) {
+        val done = CountDownLatch(1)
+        h.post { try { block() } finally { done.countDown() } }
+        done.await(8, TimeUnit.SECONDS)
     }
 
     fun selectNextLens(): CameraLensOption {
@@ -96,81 +128,131 @@ class CameraSurveyController(
         activeSettings = settings
     }
 
-    @SuppressLint("MissingPermission")
     fun openPreview(displayRotation: Int) {
         if (lensOptions.isEmpty()) {
             onError("No rear camera found")
             return
         }
         if (!textureView.isAvailable) return
-        closeCamera()
         startBackground()
+        wantOpen = true
+        this.displayRotation = displayRotation
+        bgHandler?.post { openCamera() }
+    }
 
+    @SuppressLint("MissingPermission")
+    private fun openCamera() {
+        closeCamera()
+        if (!wantOpen) return
+        val gen = generation
         val lens = currentLens
-        val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
-        actualVideoSize = chooseVideoSize(chars, activeSettings.videoPreset)
-        val previewSize = choosePreviewSize(chars, actualVideoSize)
-        configureTextureTransform(displayRotation, previewSize)
-
+        if (!recording) {
+            actualVideoSize = chooseVideoSize(cameraManager.getCameraCharacteristics(lens.cameraId), activeSettings.videoPreset)
+        }
         try {
             cameraManager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (gen != generation) {
+                        camera.close()
+                        return
+                    }
                     cameraDevice = camera
-                    startPreviewSession(camera, lens, previewSize)
+                    configureSession()
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    if (cameraDevice === camera) cameraDevice = null
+                    if (gen == generation) cameraLost("Camera taken by another app or the system")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    if (cameraDevice === camera) cameraDevice = null
-                    onError("Camera open error ($error) on ID ${lens.cameraId}")
+                    if (gen == generation) cameraLost("Camera error $error")
                 }
             }, bgHandler)
         } catch (t: Throwable) {
-            onError("Failed to open camera ${lens.cameraId}: ${t.message}")
+            cameraLost("Failed to open camera: ${t.message}")
         }
     }
 
-    private fun startPreviewSession(camera: CameraDevice, lens: CameraLensOption, previewSize: Size) {
-        val st = textureView.surfaceTexture ?: return
-        st.setDefaultBufferSize(previewSize.width, previewSize.height)
-        previewSurface?.release()
-        val pSurface = Surface(st)
-        previewSurface = pSurface
+    /** Keep trying: during a drive nobody is watching the screen. The encoder and its files stay open. */
+    private fun cameraLost(reason: String) {
+        closeCamera()
+        if (recording) cameraRestarts++
+        onError("$reason, retrying")
+        val gen = generation
+        bgHandler?.postDelayed({ if (wantOpen && gen == generation) openCamera() }, RETRY_MS)
+    }
 
-        val outCfg = OutputConfiguration(pSurface)
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            if (cameraDevice != null && SystemClock.elapsedRealtime() - lastFrameArrivalMs > STALL_MS) {
+                lastFrameArrivalMs = SystemClock.elapsedRealtime()
+                cameraLost("No camera frames for ${STALL_MS / 1000} s")
+            }
+            bgHandler?.postDelayed(this, 1000L)
+        }
+    }
+
+    /** One path for preview and recording: the encoder surface is simply an extra output. */
+    private fun configureSession() {
+        val camera = cameraDevice ?: return
         val executor = bgExecutor ?: return
-        val sessionCfg = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR,
-            listOf(outCfg),
-            executor,
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    try {
-                        val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-                        req.addTarget(pSurface)
-                        applySurveyCaptureOptions(req, lens, isRecording = false)
-                        session.setRepeatingRequest(req.build(), null, bgHandler)
-                        onStatus("Preview: ${lens.label} | ${actualVideoSize.width}x${actualVideoSize.height}@${activeSettings.videoPreset.fps}")
-                    } catch (t: Throwable) {
-                        onError("Preview request failed: ${t.message}")
+        val lens = currentLens
+        val gen = generation
+        val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
+        try {
+            val targets = mutableListOf<Surface>()
+            textureView.surfaceTexture?.let { st ->
+                val previewSize = choosePreviewSize(chars, actualVideoSize)
+                st.setDefaultBufferSize(previewSize.width, previewSize.height)
+                configureTextureTransform(displayRotation, previewSize)
+                previewSurface?.release()
+                previewSurface = Surface(st).also { targets.add(it) }
+            }
+            val enc = encoder
+            if (enc != null) targets.add(enc.surface)
+            if (targets.isEmpty()) return
+
+            val req = camera.createCaptureRequest(
+                if (enc != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
+            )
+            targets.forEach { req.addTarget(it) }
+            applySurveyCaptureOptions(req, lens, isRecording = enc != null)
+            val request = req.build()
+
+            val cfg = SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR,
+                targets.map { OutputConfiguration(it) },
+                executor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (gen != generation || enc !== encoder) return
+                        captureSession = session
+                        try {
+                            session.setRepeatingRequest(request, frameCaptureCallback, bgHandler)
+                            lastFrameArrivalMs = SystemClock.elapsedRealtime()
+                            if (enc == null) {
+                                onStatus("Preview: ${lens.label} | ${actualVideoSize.width}x${actualVideoSize.height}@${activeSettings.videoPreset.fps}")
+                            }
+                            pendingStarted?.invoke()
+                            pendingStarted = null
+                        } catch (t: Throwable) {
+                            cameraLost("Capture request failed: ${t.message}")
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        if (gen == generation) cameraLost("Camera session rejected for ${lens.label}")
                     }
                 }
-
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    onError("Preview session config failed for ${lens.label}")
-                }
-            }
-        )
-        try {
-            camera.createCaptureSession(sessionCfg)
+            )
+            // Stabilisation is a session key on this phone: set only per frame, it is ignored and EIS stays on.
+            cfg.sessionParameters = request
+            camera.createCaptureSession(cfg)
         } catch (t: Throwable) {
-            onError("createCaptureSession failed: ${t.message}")
+            cameraLost("Camera session failed: ${t.message}")
         }
     }
 
@@ -181,173 +263,104 @@ class CameraSurveyController(
         onStarted: () -> Unit,
         onFailed: (String) -> Unit
     ) {
-        val camera = cameraDevice
-        if (camera == null) {
+        val h = bgHandler
+        if (h == null) {
             onFailed("Camera not ready")
             return
         }
-        val lens = currentLens
-        val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
-        actualVideoSize = chooseVideoSize(chars, activeSettings.videoPreset)
-        val previewSize = choosePreviewSize(chars, actualVideoSize)
-        val st = textureView.surfaceTexture
-        if (st == null) {
-            onFailed("Preview surface unavailable")
-            return
-        }
-
-        // Stop and close the preview session before reconfiguring surfaces
-        try {
-            captureSession?.stopRepeating()
-            captureSession?.close()
-        } catch (_: Throwable) {
-        }
-        captureSession = null
-
-        st.setDefaultBufferSize(previewSize.width, previewSize.height)
-        previewSurface?.release()
-        val pSurface = Surface(st)
-        previewSurface = pSurface
-        configureTextureTransform(displayRotation, previewSize)
-
-        val videoFile = File(sessionDir, "video.mp4")
-        val useAudio = activeSettings.recordAudio && hasMicPermission
-        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val orientationHint = computeOrientationHint(sensorOrientation, displayRotation)
-
-        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
-
-        try {
-            if (useAudio) {
-                mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+        this.displayRotation = displayRotation
+        h.post {
+            if (cameraDevice == null) {
+                onFailed("Camera not ready")
+                return@post
             }
-            mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mr.setOutputFile(videoFile.absolutePath)
-            val effectiveBitrate = if (actualVideoSize.width <= 1920) {
-                minOf(activeSettings.videoPreset.bitrateBps, if (activeSettings.videoPreset.fps >= 60) 24_000_000 else 14_000_000)
-            } else {
-                activeSettings.videoPreset.bitrateBps
-            }
-            mr.setVideoEncodingBitRate(effectiveBitrate)
-            mr.setVideoFrameRate(activeSettings.videoPreset.fps)
-            mr.setVideoSize(actualVideoSize.width, actualVideoSize.height)
-            mr.setVideoEncoder(activeSettings.videoPreset.encoder)
-            if (useAudio) {
-                mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                mr.setAudioEncodingBitRate(128_000)
-                mr.setAudioSamplingRate(48_000)
-            }
-            mr.setOrientationHint(orientationHint)
-            mr.prepare()
-        } catch (t: Throwable) {
-            try { mr.release() } catch (_: Throwable) {}
-            onFailed("MediaRecorder prepare failed: ${t.message}")
-            return
-        }
-
-        mediaRecorder = mr
-        val rSurface = mr.surface
-        recorderSurface = rSurface
-
-        framesWriter = BufferedCsvWriter(
-            File(sessionDir, "frames.csv"),
-            "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,zoom_ratio,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode"
-        )
-        frameCounter = 0L
-        firstFrameSensorTimestampNs = -1L
-        lastFrameSensorTimestampNs = -1L
-
-        val outPreview = OutputConfiguration(pSurface)
-        val outRecord = OutputConfiguration(rSurface)
-        val executor = bgExecutor ?: return
-
-        val sessionCfg = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR,
-            listOf(outPreview, outRecord),
-            executor,
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    try {
-                        val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-                        req.addTarget(pSurface)
-                        req.addTarget(rSurface)
-                        applySurveyCaptureOptions(req, lens, isRecording = true)
-                        recording = true
-                        mr.start()
-                        session.setRepeatingRequest(req.build(), frameCaptureCallback, bgHandler)
-                        onStarted()
-                    } catch (t: Throwable) {
-                        recording = false
-                        cleanupRecorderOnly()
-                        onFailed("Start recording failed: ${t.message}")
-                    }
-                }
-
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    recording = false
-                    cleanupRecorderOnly()
-                    onFailed("Recording session config failed (${actualVideoSize.width}x${actualVideoSize.height}@${activeSettings.videoPreset.fps})")
-                }
-            }
-        )
-        try {
-            camera.createCaptureSession(sessionCfg)
-        } catch (t: Throwable) {
-            cleanupRecorderOnly()
-            onFailed("createCaptureSession(record) failed: ${t.message}")
-        }
-    }
-
-    fun stopRecording(displayRotation: Int): Long {
-        recording = false
-        val totalFrames = frameCounter
-
-        try {
-            captureSession?.stopRepeating()
-            captureSession?.abortCaptures()
-        } catch (_: Throwable) {
-        }
-
-        try {
-            mediaRecorder?.stop()
-        } catch (_: Throwable) {
-        }
-        cleanupRecorderOnly()
-
-        framesWriter?.close()
-        framesWriter = null
-
-        val cam = cameraDevice
-        if (cam != null && textureView.isAvailable) {
+            val preset = activeSettings.videoPreset
             val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
-            val previewSize = choosePreviewSize(chars, actualVideoSize)
-            configureTextureTransform(displayRotation, previewSize)
-            startPreviewSession(cam, currentLens, previewSize)
+            val hint = computeOrientationHint(chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, displayRotation)
+            try {
+                framesWriter = BufferedCsvWriter(
+                    File(sessionDir, "frames.csv"),
+                    "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,zoom_ratio,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode,physical_camera_id,crop_left,crop_top,crop_right,crop_bottom"
+                )
+                encoder = SegmentedVideoEncoder(
+                    sessionDir, actualVideoSize, preset.fps, preset.bitrateBps, preset.mime, hint, onError
+                )
+            } catch (t: Throwable) {
+                framesWriter?.close()
+                framesWriter = null
+                onFailed("Encoder start failed: ${t.message}")
+                return@post
+            }
+            if (activeSettings.recordAudio && hasMicPermission) startAudio(sessionDir)
+            frameCounter = 0L
+            framesWithEis = 0L
+            framesWithOis = 0L
+            cameraRestarts = 0
+            firstFrameSensorTimestampNs = -1L
+            lastFrameSensorTimestampNs = -1L
+            lastFrameArrivalMs = SystemClock.elapsedRealtime()
+            recording = true
+            pendingStarted = onStarted
+            configureSession()
+            h.postDelayed(watchdog, 1000L)
         }
-        return totalFrames
     }
 
-    private fun cleanupRecorderOnly() {
-        try { mediaRecorder?.reset() } catch (_: Throwable) {}
-        try { mediaRecorder?.release() } catch (_: Throwable) {}
-        mediaRecorder = null
-        recorderSurface = null
+    /** Blocks until the files are finalised, normally well under a second. */
+    fun stopRecording(): Long {
+        val h = bgHandler ?: return frameCounter
+        runAndWait(h) {
+            recording = false
+            pendingStarted = null
+            h.removeCallbacks(watchdog)
+            try { captureSession?.stopRepeating() } catch (_: Throwable) {}
+            try { captureSession?.abortCaptures() } catch (_: Throwable) {}
+            captureSession = null
+            try { audio?.stop() } catch (_: Throwable) {}
+            try { audio?.release() } catch (_: Throwable) {}
+            audio = null
+            val enc = encoder
+            encoder = null
+            enc?.stop()
+            encodedFrames = enc?.frameCount ?: 0L
+            segments = enc?.segmentCount ?: 0
+            framesWriter?.close()
+            framesWriter = null
+            configureSession()
+        }
+        return frameCounter
     }
 
-    fun closeCamera() {
-        recording = false
+    @Volatile private var encodedFrames = 0L
+    @Volatile private var segments = 0
+    @Volatile private var audioStartNs = -1L
+
+    /** Voice notes in their own ADTS file: playable up to the last write even after a crash. */
+    private fun startAudio(dir: File) {
+        audioStartNs = -1L
+        @Suppress("DEPRECATION")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+        try {
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioEncodingBitRate(96_000)
+            mr.setAudioSamplingRate(48_000)
+            mr.setOutputFile(File(dir, "audio.aac").absolutePath)
+            mr.prepare()
+            mr.start()
+            audioStartNs = SystemClock.elapsedRealtimeNanos()
+            audio = mr
+        } catch (t: Throwable) {
+            mr.release()
+            onError("No voice notes: ${t.message}")
+        }
+    }
+
+    private fun closeCamera() {
+        generation++
         try { captureSession?.close() } catch (_: Throwable) {}
         captureSession = null
-        cleanupRecorderOnly()
-        framesWriter?.close()
-        framesWriter = null
         try { cameraDevice?.close() } catch (_: Throwable) {}
         cameraDevice = null
         previewSurface?.release()
@@ -360,49 +373,47 @@ class CameraSurveyController(
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
+            if (session !== captureSession) return
+            lastFrameArrivalMs = SystemClock.elapsedRealtime()
+            val eis = result.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE) ?: -1
+            val ois = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1
+            val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
+            val sens = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
+            val phys = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: ""
+            reportedEis = eis
+            reportedOis = ois
+            exposureNs = exp
+            iso = sens
+            activePhysicalId = phys
+
             if (!recording) return
             val writer = framesWriter ?: return
             val sensorTs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
-            val nowNs = SystemClock.elapsedRealtimeNanos()
-            val nowUtc = System.currentTimeMillis()
-            val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
-            val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
-            val focalMm = result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm
             val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: currentLens.zoomRatio
             } else {
                 currentLens.zoomRatio
             }
-            val focusDist = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
-            val rsSkew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L
-            val ois = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1
-            val eis = result.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE) ?: -1
-
-            if (firstFrameSensorTimestampNs < 0L && sensorTs > 0L) {
-                firstFrameSensorTimestampNs = sensorTs
-            }
+            val crop = result.get(CaptureResult.SCALER_CROP_REGION)
             if (sensorTs > 0L) {
+                if (firstFrameSensorTimestampNs < 0L) firstFrameSensorTimestampNs = sensorTs
                 lastFrameSensorTimestampNs = sensorTs
             }
-            val idx = frameCounter++
+            if (eis > 0) framesWithEis++
+            if (ois > 0) framesWithOis++
             writer.writeLine(
                 String.format(
                     Locale.US,
-                    "%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.5f,%d,%d,%d",
-                    idx, sensorTs, nowNs, nowUtc, exposureNs, iso,
-                    focalMm, zoom, focusDist, rsSkew, ois, eis
+                    "%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.5f,%d,%d,%d,%s,%d,%d,%d,%d",
+                    frameCounter++, sensorTs, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), exp, sens,
+                    result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm,
+                    zoom,
+                    result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f,
+                    result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L,
+                    ois, eis, phys,
+                    crop?.left ?: -1, crop?.top ?: -1, crop?.right ?: -1, crop?.bottom ?: -1
                 )
             )
-        }
-
-        override fun onCaptureFailed(
-            session: CameraCaptureSession,
-            request: CaptureRequest,
-            failure: CaptureFailure
-        ) {
-            if (frameCounter == 0L) {
-                onError("Capture failed: reason=${failure.reason} on ${currentLens.label}")
-            }
         }
     }
 
@@ -422,22 +433,20 @@ class CameraSurveyController(
             }
         }
 
-        // Always force EIS OFF for rigid geometry matching with IMU
+        // EIS off, so the picture moves rigidly with the IMU. Check reportedEis: the camera has the last word.
         req.set(
             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
         )
 
-        // OIS control
-        if (lens.supportsOis) {
-            req.set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                if (activeSettings.disableOis)
-                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
-                else
-                    CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-            )
-        }
+        // This phone lists only OFF as supported yet reports OIS on by default, so always ask.
+        req.set(
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            if (activeSettings.disableOis)
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            else
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+        )
 
         // Focus lock at infinity (0.0 diopters) so windshield glare never causes focus hunting
         if (activeSettings.lockInfinityFocus && lens.supportsManualFocus && lens.zoomRatio >= 1.0f) {
@@ -473,7 +482,7 @@ class CameraSurveyController(
 
     private fun chooseVideoSize(chars: CameraCharacteristics, preset: VideoPreset): Size {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return Size(1920, 1080)
-        val sizes = map.getOutputSizes(MediaRecorder::class.java) ?: return Size(1920, 1080)
+        val sizes = map.getOutputSizes(MediaCodec::class.java) ?: return Size(1920, 1080)
         val standardSizes = listOf(
             Size(3840, 2160),
             Size(2560, 1440),
@@ -554,14 +563,12 @@ class CameraSurveyController(
             null
         }
 
-        // Add logical zoom-ratio stops (reliably supported for 4K/1080p MediaRecorder on Qualcomm/OnePlus HALs)
+        // Add logical zoom-ratio stops (reliably supported for 4K/1080p video on Qualcomm/OnePlus HALs)
         if (zRange != null && zRange.lower <= 0.7f) {
             out.add(buildLensOption(primaryId, chars, zRange.lower, String.format(Locale.US, "%.1fx UW", zRange.lower)))
         }
         out.add(buildLensOption(primaryId, chars, 1.0f, "1.0x MAIN"))
-        if (zRange != null && zRange.upper >= 2.0f) {
-            out.add(buildLensOption(primaryId, chars, 2.0f, "2.0x TELE"))
-        }
+        // No 2x stop: the telephoto is not open to other apps, so 2x here is only a crop of the main camera.
 
         // Also add any other standalone rear camera IDs exposed directly in cameraIdList
         for (id in backIds) {
@@ -694,10 +701,18 @@ class CameraSurveyController(
             put("video_width", actualVideoSize.width)
             put("video_height", actualVideoSize.height)
             put("target_fps", activeSettings.videoPreset.fps)
-            put("video_encoder", if (activeSettings.videoPreset.encoder == MediaRecorder.VideoEncoder.HEVC) "HEVC" else "H264")
+            put("video_encoder", activeSettings.videoPreset.mime)
             put("video_bitrate_bps", activeSettings.videoPreset.bitrateBps)
-            put("eis_disabled", true)
-            put("ois_disabled", activeSettings.disableOis)
+            // Requested versus what the camera reported on the recorded frames.
+            put("eis_requested", false)
+            put("ois_requested", !activeSettings.disableOis)
+            put("frames_with_eis_on", framesWithEis)
+            put("frames_with_ois_on", framesWithOis)
+            put("active_physical_id", activePhysicalId)
+            put("camera_restarts", cameraRestarts)
+            put("video_frames", encodedFrames)
+            put("video_segments", segments)
+            put("audio_start_elapsed_realtime_ns", audioStartNs)
             put("focus_locked_infinity", activeSettings.lockInfinityFocus)
             put("first_frame_sensor_timestamp_ns", firstFrameSensorTimestampNs)
             put("last_frame_sensor_timestamp_ns", lastFrameSensorTimestampNs)
@@ -729,5 +744,10 @@ class CameraSurveyController(
             }
             put("concurrent_camera_ids", concArr)
         }
+    }
+
+    companion object {
+        private const val RETRY_MS = 2000L
+        private const val STALL_MS = 3000L
     }
 }

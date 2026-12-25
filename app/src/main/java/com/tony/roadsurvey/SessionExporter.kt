@@ -3,8 +3,10 @@ package com.tony.roadsurvey
 import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import java.io.File
+import java.io.IOException
 
 /**
  * Copies a finished survey session folder into public Download/RoadSurvey/<session>/
@@ -25,6 +27,11 @@ object SessionExporter {
         var bytes = 0L
 
         val files = sessionDir.listFiles()?.sortedBy { it.name } ?: emptyList()
+        val needed = files.sumOf { it.length() }
+        val free = StatFs(sessionDir.absolutePath).availableBytes
+        if (free - needed < 1_000_000_000L) {
+            throw IOException("needs %.1f GB, %.1f GB free. Pull over USB instead".format(needed / 1e9, free / 1e9))
+        }
         for (file in files) {
             if (!file.isFile || file.length() == 0L) continue
             val mime = when {
@@ -39,9 +46,9 @@ object SessionExporter {
                 put(MediaStore.Downloads.RELATIVE_PATH, relPath)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw IOException("Could not create ${file.name}")
             try {
-                resolver.openOutputStream(uri)?.use { out ->
+                (resolver.openOutputStream(uri) ?: throw IOException("Could not write ${file.name}")).use { out ->
                     file.inputStream().use { input ->
                         bytes += input.copyTo(out, bufferSize = 256 * 1024)
                     }

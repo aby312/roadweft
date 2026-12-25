@@ -38,13 +38,10 @@ class RecordingForegroundService : Service() {
         val notification = buildNotification(intent?.getStringExtra(EXTRA_SESSION_NAME) ?: "Active")
         val serviceType = buildServiceType(intent?.getBooleanExtra(EXTRA_WITH_MIC, false) == true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, serviceType)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        startForeground(NOTIFICATION_ID, notification, serviceType)
         acquireWakeLock()
-        return START_STICKY
+        // Not sticky: if the process dies the recording is gone, and a restarted service would only pretend.
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -103,7 +100,7 @@ class RecordingForegroundService : Service() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RoadSurvey::RecordingLock").apply {
-            acquire(6 * 60 * 60 * 1000L) // up to 6h safety ceiling
+            acquire(12 * 60 * 60 * 1000L)
         }
     }
 
@@ -136,7 +133,11 @@ class RecordingForegroundService : Service() {
             val i = Intent(context, RecordingForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(i)
+            try {
+                context.startService(i)
+            } catch (_: IllegalStateException) { // not allowed from the background
+                context.stopService(i)
+            }
         }
     }
 }

@@ -13,6 +13,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.sqrt
 
 data class ImuHudSnapshot(
@@ -20,7 +23,10 @@ data class ImuHudSnapshot(
     val pitchDeg: Float,
     val rollDeg: Float,
     val yawDeg: Float,
-    val magValid: Boolean
+    val magValid: Boolean,
+    /** Camera axis above the horizon, and picture tilt from level, with the phone held in landscape. */
+    val cameraPitchDeg: Float,
+    val cameraLevelDeg: Float
 )
 
 class ImuLogger(context: Context) : SensorEventListener {
@@ -51,6 +57,8 @@ class ImuLogger(context: Context) : SensorEventListener {
     @Volatile private var currentRollDeg = 0f
     @Volatile private var currentYawDeg = 0f
     @Volatile private var magSeen = false
+    @Volatile private var cameraPitch = 0f
+    @Volatile private var cameraLevel = 0f
 
     private val rotMatrix = FloatArray(9)
     private val eulerAngles = FloatArray(3)
@@ -132,7 +140,9 @@ class ImuLogger(context: Context) : SensorEventListener {
         pitchDeg = currentPitchDeg,
         rollDeg = currentRollDeg,
         yawDeg = currentYawDeg,
-        magValid = magSeen
+        magValid = magSeen,
+        cameraPitchDeg = cameraPitch,
+        cameraLevelDeg = cameraLevel
     )
 
     fun sensorMetadataJson(): JSONArray {
@@ -231,6 +241,11 @@ class ImuLogger(context: Context) : SensorEventListener {
                     currentPitchDeg = pitchDeg
                     currentRollDeg = rollDeg
                     currentYawDeg = yawDeg
+                    // Bottom row of the matrix is "up" in phone axes; the rear camera looks along -z.
+                    val up = rotMatrix
+                    cameraPitch = Math.toDegrees(asin((-up[8]).coerceIn(-1f, 1f)).toDouble()).toFloat()
+                    val side = if (up[6] >= 0f) 1f else -1f
+                    cameraLevel = Math.toDegrees(atan2(up[7] * side, abs(up[6])).toDouble()).toFloat()
                 }
 
                 if (recording) {
