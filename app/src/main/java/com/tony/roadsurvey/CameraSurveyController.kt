@@ -371,10 +371,16 @@ class CameraSurveyController(
             return
         }
         this.displayRotation = displayRotation
-        h.post {
+        val giveUpMs = SystemClock.elapsedRealtime() + CAMERA_WAIT_MS
+        fun begin() {
             if (cameraDevice == null) {
-                onFailed("Camera not ready")
-                return@post
+                // Still opening, or another app has it and openCamera is retrying.
+                if (SystemClock.elapsedRealtime() < giveUpMs) {
+                    h.postDelayed(::begin, 200L)
+                } else {
+                    onFailed("The camera did not open within ${CAMERA_WAIT_MS / 1000} s")
+                }
+                return
             }
             val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
             orientationHint = computeOrientationHint(chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, displayRotation)
@@ -389,7 +395,7 @@ class CameraSurveyController(
                 framesWriter?.close()
                 framesWriter = null
                 onFailed("Encoder start failed: ${t.message}")
-                return@post
+                return
             }
             if (activeSettings.recordAudio && hasMicPermission) startAudio(sessionDir)
             frameCounter = 0L
@@ -404,6 +410,7 @@ class CameraSurveyController(
             configureSession()
             h.postDelayed(watchdog, 1000L)
         }
+        h.post(::begin)
     }
 
     /** The chosen size and codec, or the nearest thing this phone's encoder accepts. */
@@ -901,6 +908,7 @@ class CameraSurveyController(
     companion object {
         private const val RETRY_MS = 2000L
         private const val STALL_MS = 3000L
+        private const val CAMERA_WAIT_MS = 8000L
         private const val NO_VIDEO_MS = 5000L
     }
 }

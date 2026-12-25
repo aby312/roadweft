@@ -57,6 +57,8 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 3. Mount it in landscape. The HUD shows `up` (camera above the horizon) and `level` (picture tilt); aim for level 0.
 4. Outside, press REC and check the status line: about 30 fps and a green GPS line.
 
+REC waits up to 8 s for the camera. If recording cannot start, the phone beeps three times and shows **NOT RECORDING**.
+
 The phone beeps if the camera, video or IMU stops, or if it gets too hot. If another app takes the camera, it reconnects by itself once the camera is free (tested: 10 s gap, GPS and IMU kept recording). Recording stops and saves when 1.5 GB of storage is left.
 
 ## Known about the OnePlus 13R

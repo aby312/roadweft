@@ -404,6 +404,7 @@ class MainActivity : AppCompatActivity() {
         imuLogger.startRecording(sessionDir)
         gnssLogger.startRecording(sessionDir, settings.logRawGnss)
 
+        showStatus("Starting: waiting for the camera", R.color.status_warn)
         cameraController.startRecording(
             sessionDir = sessionDir,
             displayRotation = currentDisplayRotation(),
@@ -436,8 +437,16 @@ class MainActivity : AppCompatActivity() {
                     currentSessionDir = null
                     setSettingsButtonsEnabled(true)
                     binding.btnRecord.isEnabled = true
-                    showStatus("START FAILED: $err", R.color.status_bad)
-                    Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+                    sessionDir.deleteRecursively() // holds only empty files
+                    showStatus("NOT RECORDING: $err", R.color.status_bad)
+                    for (i in 0L..2L) uiHandler.postDelayed({ if (!isRecording) alarm() }, i * 1000L)
+                    if (!isFinishing) {
+                        AlertDialog.Builder(this)
+                            .setTitle("NOT RECORDING")
+                            .setMessage("$err.\n\nPress REC to try again.")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             }
         )
