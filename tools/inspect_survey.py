@@ -143,11 +143,11 @@ def main():
         warnings.append(f"{(~ok).sum()} video frames have no camera metadata and are left out")
     if dropped > 0.01 * len(video):
         warnings.append(f"{dropped} frames dropped")
-    # eis_mode is not checked: the OnePlus 13R always reports 1, though its video is not cropped for EIS.
-    on = (ints(frames, "ois_mode") > 0).mean()
-    print(f"OIS:      {'off' if on == 0 else f'ON for {on:.0%} of frames'}")
-    if on:
-        warnings.append("OIS was on: the picture does not move rigidly with the IMU")
+    # The OnePlus 13R's own flags are wrong: EIS always says on (the video is not cropped for it), and OIS says
+    # off while the main lens is stabilising. Measure with check_stabilisation.py.
+    ultrawide = cam.get("zoom_ratio", 1) < 1
+    print("OIS:      " + ("none (ultrawide)" if ultrawide else "active (main lens): trust the gyro for roll and slow "
+                          "turns, not for quick pitch and yaw"))
 
     # IMU
     for name in ("gyro", "accel"):

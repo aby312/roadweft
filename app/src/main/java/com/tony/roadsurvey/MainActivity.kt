@@ -227,16 +227,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnOis.setOnClickListener {
-            if (isRecording) return@setOnClickListener
-            settings = settings.copy(disableOis = !settings.disableOis)
-            cameraController.updateSettings(settings)
-            refreshControlLabels()
-            if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
-                cameraController.openPreview(currentDisplayRotation())
-            }
-        }
-
         binding.btnRawGnss.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(logRawGnss = !settings.logRawGnss)
@@ -540,14 +530,13 @@ class MainActivity : AppCompatActivity() {
             fpsMark = now to n
         }
         if (now - cameraController.lastFrameArrivalMs > 1500L) return // leave the camera error on show
-        val oisOn = cameraController.reportedOis > 0
         val exp = cameraController.exposureNs
         val shutter = if (exp > 0) "1/${1_000_000_000L / exp}" else "--"
         val heat = if (lastThermal >= PowerManager.THERMAL_STATUS_SEVERE) " | PHONE HOT" else ""
         val imu = if (imuStalled) " | NO IMU" else ""
         val text = String.format(
             Locale.US, "%.1f fps | OIS %s | %s ISO %d | carrier phase %d%s%s",
-            measuredFps, if (oisOn) "ON" else "off", shutter,
+            measuredFps, if (cameraController.currentLens.zoomRatio < 1f) "none" else "active", shutter,
             cameraController.iso, g.carrierPhaseSignals, heat, imu
         )
         val warn = imuStalled || heat.isNotEmpty() || measuredFps < settings.videoPreset.fps * 0.9
@@ -624,9 +613,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnFocus.text = if (settings.lockInfinityFocus) "FOCUS: INF" else "FOCUS: AF"
         binding.btnFocus.setBackgroundColor(getColor(if (settings.lockInfinityFocus) R.color.btn_active else R.color.btn_bg))
 
-        binding.btnOis.text = if (settings.disableOis) "OIS: OFF" else "OIS: ON"
-        binding.btnOis.setBackgroundColor(getColor(if (settings.disableOis) R.color.btn_active else R.color.btn_bg))
-
         binding.btnRawGnss.text = if (settings.logRawGnss) "RAW L5: ON" else "RAW L5: OFF"
         binding.btnRawGnss.setBackgroundColor(getColor(if (settings.logRawGnss) R.color.btn_active else R.color.btn_bg))
 
@@ -638,7 +624,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnLens.isEnabled = enabled
         binding.btnVideoMode.isEnabled = enabled
         binding.btnFocus.isEnabled = enabled
-        binding.btnOis.isEnabled = enabled
         binding.btnRawGnss.isEnabled = enabled
         binding.btnMic.isEnabled = enabled
         binding.btnExport.isEnabled = enabled

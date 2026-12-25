@@ -74,9 +74,6 @@ class CameraSurveyController(
     private var framesWithEis = 0L
     private var framesWithOis = 0L
 
-    /** What the camera reports it is doing, not what was asked for. -1 = nothing reported yet. */
-    @Volatile var reportedOis = -1
-        private set
     @Volatile var exposureNs = 0L
         private set
     @Volatile var iso = 0
@@ -281,7 +278,7 @@ class CameraSurveyController(
                     "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,zoom_ratio,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode,physical_camera_id,crop_left,crop_top,crop_right,crop_bottom"
                 )
                 encoder = SegmentedVideoEncoder(
-                    sessionDir, actualVideoSize, preset.fps, preset.bitrateBps, preset.mime, hint, onError
+                    sessionDir, actualVideoSize, preset.fps, bitrateFor(preset), preset.mime, hint, onError
                 )
             } catch (t: Throwable) {
                 framesWriter?.close()
@@ -378,7 +375,6 @@ class CameraSurveyController(
             val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
             val sens = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
             val phys = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: ""
-            reportedOis = ois
             exposureNs = exp
             iso = sens
             activePhysicalId = phys
@@ -437,7 +433,8 @@ class CameraSurveyController(
             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
         )
 
-        // This phone lists only OFF as supported yet reports OIS on by default, so always ask.
+        // Asked for, but not obeyed: the main lens of the OnePlus 13R keeps stabilising and reports OFF
+        // (tools/check_stabilisation.py, 25 Dec 2026). The ultrawide has no OIS.
         req.set(
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (activeSettings.disableOis)
@@ -467,6 +464,12 @@ class CameraSurveyController(
         }
     }
 
+    /** The preset's bitrate, scaled down when the lens cannot give the preset's size. */
+    private fun bitrateFor(p: VideoPreset): Int {
+        val share = actualVideoSize.width.toDouble() * actualVideoSize.height / (p.width.toDouble() * p.height)
+        return (p.bitrateBps * share.coerceIn(0.6, 1.0)).toInt()
+    }
+
     private fun pickFpsRange(chars: CameraCharacteristics, targetFps: Int, fixed: Boolean): Range<Int>? {
         val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
         if (fixed) {
@@ -487,7 +490,10 @@ class CameraSurveyController(
             Size(1920, 1080),
             Size(1280, 720)
         )
+        // 4K crashes the camera service on the ultrawide, whose sensor is only 3264 pixels wide.
+        val maxWidth = if (currentLens.zoomRatio < 1f) 2560 else preset.width
         for (std in standardSizes) {
+            if (std.width > maxWidth) continue
             if (std.width <= preset.width && std.height <= preset.height) {
                 if (sizes.any { it.width == std.width && it.height == std.height }) {
                     return std
@@ -700,7 +706,7 @@ class CameraSurveyController(
             put("video_height", actualVideoSize.height)
             put("target_fps", activeSettings.videoPreset.fps)
             put("video_encoder", activeSettings.videoPreset.mime)
-            put("video_bitrate_bps", activeSettings.videoPreset.bitrateBps)
+            put("video_bitrate_bps", bitrateFor(activeSettings.videoPreset))
             // Requested versus what the camera reported on the recorded frames.
             put("eis_requested", false)
             put("ois_requested", !activeSettings.disableOis)

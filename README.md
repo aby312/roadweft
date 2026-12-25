@@ -36,13 +36,15 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 1. Developer options → **Force full GNSS measurements** ON. Without it this phone resets its GNSS clock every second and logs no carrier phase, so PPK is impossible.
 2. Turn the screen lock off or set a long timeout, and plug in power. 4K recording runs warm: keep the phone out of direct sun.
 3. Mount it in landscape. The HUD shows `up` (camera above the horizon) and `level` (picture tilt); aim for level 0.
-4. Outside, press REC and check the status line: about 30 fps, OIS off, `carrier phase` above 0.
+4. Outside, press REC and check the status line: about 30 fps and `carrier phase` above 0.
 
 The phone beeps if the camera, video or IMU stops, or if it gets too hot. If another app takes the camera, it reconnects by itself once the camera is free (tested: 10 s gap, GPS and IMU kept recording). Recording stops and saves when 1.5 GB of storage is left.
 
 ## Known about the OnePlus 13R
 - It reports EIS on whatever is requested. Measured 25 Dec 2026: the video covers the full sensor width (scale 0.9365 against 0.9375 for no crop), so EIS is not applied.
-- OIS reports off when requested off, but the driver log still says enabled. Not yet settled: needs a recording with the phone being turned by hand, compared with the gyro.
+- **OIS cannot be switched off on the main lens**, though the camera reports it off. In a hand-twist clip (25 Dec 2026) quick pitch and yaw moved the picture only about half as far as the gyro turned, and roll the full amount. Check any clip with `tools/check_stabilisation.py`.
+- The ultrawide has no OIS, so it moves rigidly with the IMU, but its rolling shutter is 32.5 ms against 10.2 ms on the main lens. It records at 1440p at most: 4K crashes the phone's camera service.
+- Default choice: main lens for sharp video and photogrammetry; ultrawide when the picture must match the IMU.
 - The 2x telephoto is not available to other apps. Camera 0 reports nominal intrinsics; the calibrated ones are under `physical_sub_cameras` in `session.json` (id 2 = main, 3 = ultrawide).
 
 ## Pull & Inspect a Drive Session

@@ -197,19 +197,6 @@
                 android:backgroundTint="@color/btn_active" />
 
             <Button
-                android:id="@+id/btnOis"
-                android:layout_width="wrap_content"
-                android:layout_height="42dp"
-                android:minWidth="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:layout_marginEnd="6dp"
-                android:text="OIS: OFF"
-                android:textSize="11sp"
-                android:textColor="@color/text_primary"
-                android:backgroundTint="@color/btn_active" />
-
-            <Button
                 android:id="@+id/btnRawGnss"
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
