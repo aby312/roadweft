@@ -122,7 +122,8 @@ class MainActivity : AppCompatActivity() {
         val saved = prefs.getString("preset", null)
         settings = settings.copy(
             videoPreset = VideoPreset.entries.firstOrNull { it.name == saved } ?: settings.videoPreset,
-            recordAudio = prefs.getBoolean("mic", false)
+            recordAudio = prefs.getBoolean("mic", false),
+            shutterLimit = prefs.getInt("shutter", 200)
         )
         cameraController.updateSettings(settings)
 
@@ -138,7 +139,9 @@ class MainActivity : AppCompatActivity() {
 
             override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true
-            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                cameraController.lastPreviewMs = SystemClock.elapsedRealtime()
+            }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -210,7 +213,8 @@ class MainActivity : AppCompatActivity() {
     private val endPhoneCheck = Runnable { if (isRecording) stopSurveyRecording() }
 
     private fun saveSettings() =
-        prefs.edit().putString("preset", settings.videoPreset.name).putBoolean("mic", settings.recordAudio).apply()
+        prefs.edit().putString("preset", settings.videoPreset.name).putBoolean("mic", settings.recordAudio)
+            .putInt("shutter", settings.shutterLimit).apply()
 
     private fun showPhoneCheck(dir: File) {
         val ois = cameraController.oisLabel
@@ -280,6 +284,17 @@ class MainActivity : AppCompatActivity() {
         binding.btnFocus.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(lockInfinityFocus = !settings.lockInfinityFocus)
+            cameraController.updateSettings(settings)
+            refreshControlLabels()
+            if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
+                cameraController.openPreview(currentDisplayRotation())
+            }
+        }
+
+        binding.btnShutter.setOnClickListener {
+            if (isRecording) return@setOnClickListener
+            settings = settings.copy(shutterLimit = if (settings.shutterLimit > 0) 0 else 200)
+            saveSettings()
             cameraController.updateSettings(settings)
             refreshControlLabels()
             if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
@@ -690,6 +705,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnFocus.text = if (settings.lockInfinityFocus) "FOCUS: INF" else "FOCUS: AF"
         binding.btnFocus.setBackgroundColor(getColor(if (settings.lockInfinityFocus) R.color.btn_active else R.color.btn_bg))
 
+        binding.btnShutter.text = if (settings.shutterLimit > 0) "SHUTTER: 1/${settings.shutterLimit}" else "SHUTTER: AUTO"
+        binding.btnShutter.setBackgroundColor(getColor(if (settings.shutterLimit > 0) R.color.btn_active else R.color.btn_bg))
+
         binding.btnRawGnss.text = if (settings.logRawGnss) "RAW L5: ON" else "RAW L5: OFF"
         binding.btnRawGnss.setBackgroundColor(getColor(if (settings.logRawGnss) R.color.btn_active else R.color.btn_bg))
 
@@ -701,6 +719,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnLens.isEnabled = enabled
         binding.btnVideoMode.isEnabled = enabled
         binding.btnFocus.isEnabled = enabled
+        binding.btnShutter.isEnabled = enabled
         binding.btnRawGnss.isEnabled = enabled
         binding.btnMic.isEnabled = enabled
         binding.btnExport.isEnabled = enabled

@@ -144,6 +144,12 @@ def main():
         warnings.append(f"{(~ok).sum()} video frames have no camera metadata and are left out")
     if dropped > 0.01 * len(video):
         warnings.append(f"{dropped} frames dropped")
+    limit = cam.get("shutter_limit", 0)
+    slow = (exposure > (1000 / limit if limit else 5) * 1.05).mean()
+    print(f"Shutter:  limit {f'1/{limit} s' if limit else 'off'}, {slow:.0%} of frames slower than 1/{limit or 200} s")
+    if slow > 0.2:
+        warnings.append(f"{slow:.0%} of frames may be motion-blurred: too dark, or the shutter limit is off")
+
     # Phones' own flags can be wrong. On the OnePlus 13R EIS always says on (the video is not cropped for it) and OIS
     # says off while the main lens is stabilising. Measure any phone with check_stabilisation.py.
     known = meta.get("device_model") == "CPH2645"

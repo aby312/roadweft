@@ -2,6 +2,8 @@ package com.tony.roadsurvey
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
@@ -21,6 +23,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Range
 import android.util.Size
@@ -95,6 +98,82 @@ class CameraSurveyController(
     private var encoderStartMs = 0L
     private var videoMime = ""
     private var useSessionParameters = true
+
+    // Shutter limit. The meter reads the preview on the main thread; the camera is only touched on bgHandler.
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val meterBitmap = Bitmap.createBitmap(64, 36, Bitmap.Config.ARGB_8888)
+    private val meterPixels = IntArray(64 * 36)
+    @Volatile var lastPreviewMs = 0L
+    private var liveRequest: CaptureRequest.Builder? = null
+    private var exposureControl: ExposureControl? = null
+    private var manualExposure = false
+    private var aeSettled = false
+    private var sessionStartMs = 0L
+
+    private val meter = object : Runnable {
+        override fun run() {
+            if (activeSettings.shutterLimit > 0) {
+                val fresh = SystemClock.elapsedRealtime() - lastPreviewMs < 700L
+                val luma = if (fresh) previewLuma() else null
+                bgHandler?.post { applyExposure(luma) }
+            }
+            uiHandler.postDelayed(this, 200L)
+        }
+    }
+
+    private fun previewLuma(): Double? {
+        if (!textureView.isAvailable) return null
+        textureView.getBitmap(meterBitmap)
+        meterBitmap.getPixels(meterPixels, 0, 64, 0, 0, 64, 36)
+        return meterPixels.sumOf { Color.red(it) * 0.299 + Color.green(it) * 0.587 + Color.blue(it) * 0.114 } / meterPixels.size
+    }
+
+    /** No [luma] means the preview is hidden, so there is nothing to meter: hand exposure back to the phone. */
+    private fun applyExposure(luma: Double?) {
+        val session = captureSession ?: return
+        val req = liveRequest ?: return
+        val control = exposureControl ?: return
+        if (luma == null) {
+            if (!manualExposure) return
+            manualExposure = false
+        } else if (!manualExposure) {
+            // Start from what the phone's own auto-exposure settled on.
+            if (exposureNs <= 0L || iso <= 0) return
+            if (!aeSettled && SystemClock.elapsedRealtime() - sessionStartMs < 2000L) return
+            control.seed(exposureNs, iso)
+            manualExposure = true
+        } else if (!control.update(luma)) {
+            return
+        }
+        setExposure(req)
+        try {
+            session.setRepeatingRequest(req.build(), frameCaptureCallback, bgHandler)
+        } catch (_: Throwable) {
+            // The session is closing; the next one starts from the same settings.
+        }
+    }
+
+    private fun setExposure(req: CaptureRequest.Builder) {
+        val control = exposureControl
+        if (!manualExposure || control == null) {
+            req.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            return
+        }
+        req.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+        req.set(CaptureRequest.SENSOR_EXPOSURE_TIME, control.exposureNs)
+        req.set(CaptureRequest.SENSOR_SENSITIVITY, control.iso)
+        req.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / activeSettings.videoPreset.fps)
+    }
+
+    /** Null if the limit is off or this camera has no manual exposure. */
+    private fun newExposureControl(chars: CameraCharacteristics): ExposureControl? {
+        val limit = activeSettings.shutterLimit
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return null
+        val times = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
+        val isos = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: return null
+        if (limit <= 0 || CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR !in caps) return null
+        return ExposureControl(1_000_000_000L / limit, times.lower, isos.lower, isos.upper)
+    }
     @Volatile var lastFrameArrivalMs = 0L
         private set
     @Volatile var cameraRestarts = 0
@@ -109,10 +188,12 @@ class CameraSurveyController(
         val h = Handler(ht.looper)
         bgHandler = h
         bgExecutor = Executor { cmd -> h.post(cmd) }
+        uiHandler.post(meter)
     }
 
     fun stopBackground() {
         wantOpen = false
+        uiHandler.removeCallbacks(meter)
         val h = bgHandler ?: return
         runAndWait(h) { closeCamera() }
         bgThread?.quitSafely()
@@ -160,6 +241,8 @@ class CameraSurveyController(
             val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
             actualVideoSize = videoSizes(chars, activeSettings.videoPreset).first()
             cameraClock = ClockBase(lens.timestampSource == "REALTIME")
+            exposureControl = newExposureControl(chars)
+            manualExposure = false
         }
         try {
             cameraManager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
@@ -236,6 +319,9 @@ class CameraSurveyController(
             targets.forEach { req.addTarget(it) }
             applySurveyCaptureOptions(req, lens, isRecording = enc != null)
             val request = req.build()
+            liveRequest = req
+            aeSettled = false
+            sessionStartMs = SystemClock.elapsedRealtime()
 
             val cfg = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
@@ -441,6 +527,7 @@ class CameraSurveyController(
             iso = sens
             activePhysicalId = phys
             reportedOis = ois
+            aeSettled = result.get(CaptureResult.CONTROL_AE_STATE) == CameraMetadata.CONTROL_AE_STATE_CONVERGED
             val rawTs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
             val bootNow = SystemClock.elapsedRealtimeNanos()
             val sensorTs = if (rawTs > 0L) cameraClock.toBoottime(rawTs, bootNow, System.nanoTime()) else -1L
@@ -519,8 +606,7 @@ class CameraSurveyController(
             )
         }
 
-        // Auto-exposure stays ON for bright sun <-> dark Waitakere bush transitions
-        req.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+        setExposure(req)
 
         val targetFps = activeSettings.videoPreset.fps
         val fpsRange = pickFpsRange(chars, targetFps, fixed = isRecording)
@@ -760,6 +846,7 @@ class CameraSurveyController(
             put("clock", cameraClock.name)
             put("clock_offset_ns", cameraClock.offsetNs) // already added to frames.csv
             put("ois_label", oisLabel)
+            put("shutter_limit", if (exposureControl != null) activeSettings.shutterLimit else 0)
             put("video_bitrate_bps", bitrateFor(activeSettings.videoPreset))
             // Requested versus what the camera reported on the recorded frames.
             put("eis_requested", false)

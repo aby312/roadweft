@@ -12,6 +12,11 @@ The name was picked on 25 Dec 2026: no app, GitHub project or company called Roa
 
 The app corrects a camera or sensor that uses the other Android clock (`clock` and `imu_clock` in `session.json`), falls back to H.264 or a smaller size, and steps the size down if no video arrives in 5 s. Sound is off unless MIC is turned on.
 
+## Shutter limit
+**SHUTTER: 1/200** (on by default) stops the blur that Android's own auto-exposure causes in shade, where it picks 1/50 s. The app meters the preview five times a second and raises ISO instead. Past ISO 3200 it lets the shutter get slower rather than go dark. If the app is hidden, the phone's own auto-exposure takes over until it is back. Tap the button for AUTO.
+
+Why (25 Dec 2026, 8 places rebuilt in 3D with each lens): the worst rebuild with each lens was at 1/50 s. That drive needed ISO 1600 or less at 1/200 s for 95 % of main-lens frames. Not yet tried on a real phone.
+
 **Privacy:** a recording holds the exact route. Start and stop away from home before sharing it.
 
 ## What It Records (per session in `survey_YYYYMMDD_HHMMSS/`)

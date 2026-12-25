@@ -43,5 +43,7 @@ data class SurveySettings(
     val lockInfinityFocus: Boolean = true,
     val disableOis: Boolean = true,
     val logRawGnss: Boolean = true,
-    val recordAudio: Boolean = false
+    val recordAudio: Boolean = false,
+    /** Slowest shutter as 1/x s; 0 = leave it to the phone. */
+    val shutterLimit: Int = 200
 )
