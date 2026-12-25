@@ -21,7 +21,7 @@ from xml.sax.saxutils import escape
 def read_csv_rows(path: Path):
     if not path.exists():
         return []
-    with path.open("r", encoding="utf-8") as f:
+    with path.open("r", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
 
 
@@ -105,7 +105,7 @@ def main():
         print(f"Missing session.json in {session_dir}")
         sys.exit(1)
 
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
     print(f"Session:  {meta['session_id']}")
     print(f"Device:   {meta['device_manufacturer']} {meta['device_model']} (Android {meta['android_release']})")
     print(f"Duration: {meta['duration_s']:.2f} s")
