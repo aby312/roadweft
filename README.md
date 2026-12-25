@@ -15,7 +15,9 @@ The app corrects a camera or sensor that uses the other Android clock (`clock` a
 ## Shutter limit
 **SHUTTER: 1/200** (on by default) stops the blur that Android's own auto-exposure causes in shade, where it picks 1/50 s. The app meters the preview five times a second and raises ISO instead. Past ISO 3200 it lets the shutter get slower rather than go dark. If the app is hidden, the phone's own auto-exposure takes over until it is back. Tap the button for AUTO.
 
-Why (25 Dec 2026, 8 places rebuilt in 3D with each lens): the worst rebuild with each lens was at 1/50 s. That drive needed ISO 1600 or less at 1/200 s for 95 % of main-lens frames. Not yet tried on a real phone.
+Why (25 Dec 2026, 8 places rebuilt in 3D with each lens): the worst rebuild with each lens was at 1/50 s. Tested on the OnePlus 13R the same evening by torchlight: both lenses held 1/200 s at the brightness the phone's own exposure gives, at 30 fps, and settled in about a second when the light went out. Not yet tried on a drive.
+
+The phone's own exposure adds about 2 to 3 times more gain than the ISO it reports, so expect a higher ISO here for the same picture. The ultrawide stops at ISO 1600. Keep the screen on: the limit does not work while the phone is locked.
 
 **Privacy:** a recording holds the exact route. Start and stop away from home before sharing it.
 
