@@ -71,7 +71,7 @@ class RecordingForegroundService : Service() {
         if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Road Survey Recording",
+                "Roadweft recording",
                 NotificationManager.IMPORTANCE_LOW
             )
             ch.description = "Active video, GNSS, and IMU survey logging"
@@ -88,7 +88,7 @@ class RecordingForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Road Survey Recording")
+            .setContentTitle("Roadweft recording")
             .setContentText("Logging video + GNSS + IMU ($sessionName)")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
@@ -99,7 +99,7 @@ class RecordingForegroundService : Service() {
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RoadSurvey::RecordingLock").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Roadweft::RecordingLock").apply {
             acquire(12 * 60 * 60 * 1000L)
         }
     }

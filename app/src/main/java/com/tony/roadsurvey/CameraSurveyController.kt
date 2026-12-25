@@ -16,6 +16,7 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaCodec
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -80,6 +81,20 @@ class CameraSurveyController(
         private set
     @Volatile var activePhysicalId = ""
         private set
+    @Volatile private var reportedOis = -1
+    val oisLabel: String
+        get() = when {
+            KnownPhones.mainLensOisStuckOn -> if (currentLens.zoomRatio < 1f) "none" else "active"
+            reportedOis > 0 -> "reported on"
+            else -> "reported off"
+        }
+
+    private var cameraClock = ClockBase()
+    private var recordDir: File? = null
+    private var orientationHint = 0
+    private var encoderStartMs = 0L
+    private var videoMime = ""
+    private var useSessionParameters = true
     @Volatile var lastFrameArrivalMs = 0L
         private set
     @Volatile var cameraRestarts = 0
@@ -142,7 +157,9 @@ class CameraSurveyController(
         val gen = generation
         val lens = currentLens
         if (!recording) {
-            actualVideoSize = chooseVideoSize(cameraManager.getCameraCharacteristics(lens.cameraId), activeSettings.videoPreset)
+            val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
+            actualVideoSize = videoSizes(chars, activeSettings.videoPreset).first()
+            cameraClock = ClockBase(lens.timestampSource == "REALTIME")
         }
         try {
             cameraManager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
@@ -182,7 +199,10 @@ class CameraSurveyController(
     private val watchdog = object : Runnable {
         override fun run() {
             if (!recording) return
-            if (cameraDevice != null && SystemClock.elapsedRealtime() - lastFrameArrivalMs > STALL_MS) {
+            val enc = encoder
+            if (enc != null && enc.frameCount == 0L && SystemClock.elapsedRealtime() - encoderStartMs > NO_VIDEO_MS) {
+                stepDownVideo()
+            } else if (cameraDevice != null && SystemClock.elapsedRealtime() - lastFrameArrivalMs > STALL_MS) {
                 lastFrameArrivalMs = SystemClock.elapsedRealtime()
                 cameraLost("No camera frames for ${STALL_MS / 1000} s")
             }
@@ -239,12 +259,13 @@ class CameraSurveyController(
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
+                        useSessionParameters = false // some cameras refuse a session because of them
                         if (gen == generation) cameraLost("Camera session rejected for ${lens.label}")
                     }
                 }
             )
             // The phone lists stabilisation and frame rate as session settings, so give them at creation too.
-            cfg.sessionParameters = request
+            if (useSessionParameters) cfg.sessionParameters = request
             camera.createCaptureSession(cfg)
         } catch (t: Throwable) {
             cameraLost("Camera session failed: ${t.message}")
@@ -269,17 +290,15 @@ class CameraSurveyController(
                 onFailed("Camera not ready")
                 return@post
             }
-            val preset = activeSettings.videoPreset
             val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
-            val hint = computeOrientationHint(chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, displayRotation)
+            orientationHint = computeOrientationHint(chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, displayRotation)
             try {
                 framesWriter = BufferedCsvWriter(
                     File(sessionDir, "frames.csv"),
                     "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,zoom_ratio,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode,physical_camera_id,crop_left,crop_top,crop_right,crop_bottom"
                 )
-                encoder = SegmentedVideoEncoder(
-                    sessionDir, actualVideoSize, preset.fps, bitrateFor(preset), preset.mime, hint, onError
-                )
+                recordDir = sessionDir
+                openEncoder()
             } catch (t: Throwable) {
                 framesWriter?.close()
                 framesWriter = null
@@ -299,6 +318,49 @@ class CameraSurveyController(
             configureSession()
             h.postDelayed(watchdog, 1000L)
         }
+    }
+
+    /** The chosen size and codec, or the nearest thing this phone's encoder accepts. */
+    private fun openEncoder() {
+        val preset = activeSettings.videoPreset
+        val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
+        val sizes = videoSizes(chars, preset).filter { it.width <= actualVideoSize.width }
+        var last: Throwable? = null
+        for (size in sizes) {
+            for (mime in listOf(preset.mime, MediaFormat.MIMETYPE_VIDEO_AVC).distinct()) {
+                try {
+                    actualVideoSize = size
+                    encoder = SegmentedVideoEncoder(
+                        recordDir!!, size, preset.fps, bitrateFor(preset), mime, orientationHint, onError
+                    )
+                    videoMime = mime
+                    encoderStartMs = SystemClock.elapsedRealtime()
+                    return
+                } catch (t: Throwable) {
+                    last = t
+                }
+            }
+        }
+        throw last ?: IllegalStateException("no usable video size")
+    }
+
+    /** The camera accepted the size but delivers nothing, as 4K does on some ultrawides. Try the next one down. */
+    private fun stepDownVideo() {
+        val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
+        val next = videoSizes(chars, activeSettings.videoPreset).firstOrNull { it.width < actualVideoSize.width }
+        encoderStartMs = SystemClock.elapsedRealtime()
+        if (next == null) return
+        onError("No video at ${actualVideoSize.width}x${actualVideoSize.height}, trying ${next.width}x${next.height}")
+        closeCamera()
+        encoder?.stop()
+        encoder = null
+        actualVideoSize = next
+        try {
+            openEncoder()
+        } catch (t: Throwable) {
+            onError("Encoder start failed: ${t.message}")
+        }
+        openCamera()
     }
 
     /** Blocks until the files are finalised, normally well under a second. */
@@ -378,10 +440,13 @@ class CameraSurveyController(
             exposureNs = exp
             iso = sens
             activePhysicalId = phys
+            reportedOis = ois
+            val rawTs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
+            val bootNow = SystemClock.elapsedRealtimeNanos()
+            val sensorTs = if (rawTs > 0L) cameraClock.toBoottime(rawTs, bootNow, System.nanoTime()) else -1L
 
             if (!recording) return
             val writer = framesWriter ?: return
-            val sensorTs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
             val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: currentLens.zoomRatio
             } else {
@@ -398,7 +463,7 @@ class CameraSurveyController(
                 String.format(
                     Locale.US,
                     "%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.5f,%d,%d,%d,%s,%d,%d,%d,%d",
-                    frameCounter++, sensorTs, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis(), exp, sens,
+                    frameCounter++, sensorTs, bootNow, System.currentTimeMillis(), exp, sens,
                     result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm,
                     zoom,
                     result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f,
@@ -481,33 +546,19 @@ class CameraSurveyController(
             ?: ranges.minByOrNull { kotlin.math.abs(it.upper - targetFps) }
     }
 
-    private fun chooseVideoSize(chars: CameraCharacteristics, preset: VideoPreset): Size {
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return Size(1920, 1080)
-        val sizes = map.getOutputSizes(MediaCodec::class.java) ?: return Size(1920, 1080)
-        val standardSizes = listOf(
-            Size(3840, 2160),
-            Size(2560, 1440),
-            Size(1920, 1080),
-            Size(1280, 720)
-        )
-        // 4K crashes the camera service on the ultrawide, whose sensor is only 3264 pixels wide.
-        val maxWidth = if (currentLens.zoomRatio < 1f) 2560 else preset.width
-        for (std in standardSizes) {
-            if (std.width > maxWidth) continue
-            if (std.width <= preset.width && std.height <= preset.height) {
-                if (sizes.any { it.width == std.width && it.height == std.height }) {
-                    return std
-                }
-            }
+    /** 16:9 sizes this lens offers at the preset's frame rate, largest first. Never empty. */
+    private fun videoSizes(chars: CameraCharacteristics, preset: VideoPreset): List<Size> {
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val offered = map?.getOutputSizes(MediaCodec::class.java)?.toList().orEmpty()
+        // 4K crashes the OnePlus 13R's camera service on the ultrawide, whose sensor is only 3264 pixels wide.
+        val maxWidth = if (currentLens.zoomRatio < 1f) minOf(2560, preset.width) else preset.width
+        val fits = listOf(Size(3840, 2160), Size(2560, 1440), Size(1920, 1080), Size(1280, 720))
+            .filter { it.width <= maxWidth && it in offered }
+        val frameNs = 1_000_000_000L / preset.fps
+        val fast = fits.filter { map!!.getOutputMinFrameDuration(MediaCodec::class.java, it) <= frameNs * 102 / 100 }
+        return fast.ifEmpty { fits }.ifEmpty {
+            listOf(offered.filter { it.width <= maxWidth && it.width % 16 == 0 }.maxByOrNull { it.width * it.height } ?: Size(1280, 720))
         }
-        return sizes
-            .filter {
-                it.width <= preset.width &&
-                    it.width % 16 == 0 && it.height % 16 == 0 &&
-                    kotlin.math.abs(it.width.toFloat() / it.height - 16f / 9f) < 0.05f
-            }
-            .maxByOrNull { it.width * it.height }
-            ?: Size(1920, 1080)
     }
 
     private fun choosePreviewSize(chars: CameraCharacteristics, videoSize: Size): Size {
@@ -705,7 +756,10 @@ class CameraSurveyController(
             put("video_width", actualVideoSize.width)
             put("video_height", actualVideoSize.height)
             put("target_fps", activeSettings.videoPreset.fps)
-            put("video_encoder", activeSettings.videoPreset.mime)
+            put("video_encoder", videoMime)
+            put("clock", cameraClock.name)
+            put("clock_offset_ns", cameraClock.offsetNs) // already added to frames.csv
+            put("ois_label", oisLabel)
             put("video_bitrate_bps", bitrateFor(activeSettings.videoPreset))
             // Requested versus what the camera reported on the recorded frames.
             put("eis_requested", false)
@@ -733,6 +787,13 @@ class CameraSurveyController(
                     val pc = cameraManager.getCameraCharacteristics(pid)
                     physArr.put(JSONObject().apply {
                         put("physical_id", pid)
+                        pc.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let {
+                            put("pixel_array_width", it.width)
+                            put("pixel_array_height", it.height)
+                        }
+                        pc.get(CameraCharacteristics.LENS_DISTORTION)?.let { arr ->
+                            put("lens_distortion", JSONArray(arr.map { it.toDouble() }))
+                        }
                         put("focal_length_mm", (pc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f).toDouble())
                         pc.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)?.let { arr ->
                             put("intrinsic_calibration", JSONArray(arr.map { it.toDouble() }))
@@ -753,5 +814,6 @@ class CameraSurveyController(
     companion object {
         private const val RETRY_MS = 2000L
         private const val STALL_MS = 3000L
+        private const val NO_VIDEO_MS = 5000L
     }
 }

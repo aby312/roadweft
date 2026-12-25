@@ -54,13 +54,22 @@ def main():
     fr, gy = read_csv(d / "frames.csv"), read_csv(d / "gyro.csv")
     vf = [r for r in read_csv(d / "video_frames.csv") if r["segment"] == "0"][:900]
     ts = ints(fr, "sensor_timestamp_ns")
-    m = match_frames(ints(vf, "camera_pts_us") * 1000, ts, meta["boottime_minus_monotonic_ns"])
+    m = match_frames(ints(vf, "camera_pts_us") * 1000, ts, meta["boottime_minus_monotonic_ns"],
+                     cam.get("clock_offset_ns", 0))
     mid = ts + (ints(fr, "exposure_time_ns") + ints(fr, "rolling_shutter_skew_ns")) // 2
 
     # Calibrated intrinsics are for the full 4:3 sensor; the video is its full-width 16:9 middle.
-    pid = fr[0]["physical_camera_id"] or "2"
-    fx, _, cx, cy, _ = {p["physical_id"]: p for p in cam["physical_sub_cameras"]}[pid]["intrinsic_calibration"]
-    sensor_w = 3264 if pid == "3" else cam["pixel_array_width"]
+    default = {"physical_id": "", **{k: cam[k] for k in ("intrinsic_calibration", "pixel_array_width") if k in cam}}
+    lenses = {p["physical_id"]: p for p in cam["physical_sub_cameras"]}
+    pid = fr[0]["physical_camera_id"] or ("2" if meta["device_model"] == "CPH2645" else cam["camera_id"])
+    lens = lenses.get(pid, default)
+    sensor_w = lens.get("pixel_array_width", 3264 if pid == "3" else cam["pixel_array_width"])
+    k = lens.get("intrinsic_calibration")
+    if k and k[0]:
+        fx, _, cx, cy, _ = k
+    else:  # no calibration given: nominal lens, picture centre
+        fx = cam["focal_length_mm"] / cam["sensor_width_mm"] * sensor_w
+        cx, cy = sensor_w / 2, sensor_w * 0.375
     sc = cam["video_width"] / sensor_w
     f, c = fx * sc, np.array([cx * sc, cy * sc - (sensor_w * 0.75 * sc - cam["video_height"]) / 2])
 

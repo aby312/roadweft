@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Check a RoadSurveyCam session and line its data up with the video.
+Check a Roadweft session and line its data up with the video.
 
 Prints whether the recording is usable (stabilisation, dropped frames, GPS, IMU, carrier phase) and writes
   frame_telemetry.csv  one row per frame that is really in the video files
@@ -41,10 +41,10 @@ def floats(rows, key):
     return np.array([float(r[key]) if r[key] else np.nan for r in rows], dtype=float)
 
 
-def match_frames(cam_ts_ns, sensor_ts_ns, clock_offset_ns):
-    """Index into sensor_ts for each encoded frame, or -1. The encoder may use either Android clock."""
+def match_frames(cam_ts_ns, sensor_ts_ns, *clock_offsets_ns):
+    """Index into sensor_ts for each encoded frame, or -1. The encoder may use another clock than the app."""
     best = None
-    for off in (0, clock_offset_ns):
+    for off in (0, *clock_offsets_ns):
         t = cam_ts_ns + off
         i = np.clip(np.searchsorted(sensor_ts_ns, t), 1, len(sensor_ts_ns) - 1)
         i = np.where((t - sensor_ts_ns[i - 1]) < (sensor_ts_ns[i] - t), i - 1, i)
@@ -78,7 +78,7 @@ def camera_angles(rows, display_rotation):
 
 def write_gpx(gps, path, name):
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
-           '<gpx version="1.1" creator="RoadSurveyCam" xmlns="http://www.topografix.com/GPX/1/1">',
+           '<gpx version="1.1" creator="Roadweft" xmlns="http://www.topografix.com/GPX/1/1">',
            f"  <trk><name>{escape(name)}</name><trkseg>"]
     key = altitude_key(gps)
     for r in gps:
@@ -127,7 +127,8 @@ def main():
 
     # Video
     sensor_ts = ints(frames, "sensor_timestamp_ns")
-    match = match_frames(ints(video, "camera_pts_us") * 1000, sensor_ts, meta["boottime_minus_monotonic_ns"])
+    match = match_frames(ints(video, "camera_pts_us") * 1000, sensor_ts, meta["boottime_minus_monotonic_ns"],
+                         cam.get("clock_offset_ns", 0))
     ok = match >= 0
     if not ok.any():
         sys.exit("Video and camera timestamps do not match at all.")
@@ -143,11 +144,23 @@ def main():
         warnings.append(f"{(~ok).sum()} video frames have no camera metadata and are left out")
     if dropped > 0.01 * len(video):
         warnings.append(f"{dropped} frames dropped")
-    # The OnePlus 13R's own flags are wrong: EIS always says on (the video is not cropped for it), and OIS says
-    # off while the main lens is stabilising. Measure with check_stabilisation.py.
-    ultrawide = cam.get("zoom_ratio", 1) < 1
-    print("OIS:      " + ("none (ultrawide)" if ultrawide else "active (main lens): trust the gyro for roll and slow "
-                          "turns, not for quick pitch and yaw"))
+    # Phones' own flags can be wrong. On the OnePlus 13R EIS always says on (the video is not cropped for it) and OIS
+    # says off while the main lens is stabilising. Measure any phone with check_stabilisation.py.
+    known = meta.get("device_model") == "CPH2645"
+    if known and cam.get("zoom_ratio", 1) >= 1:
+        print("OIS:      active: trust the gyro for roll and slow turns, not for quick pitch and yaw")
+    elif known:
+        print("OIS:      none (ultrawide)")
+    else:
+        for key, name in (("eis_mode", "EIS"), ("ois_mode", "OIS")):
+            if key not in frames[0]:
+                continue
+            on = (ints(frames, key) > 0).mean()
+            print(f"{name}:      reported {'off' if on == 0 else f'on for {on:.0%} of frames'}")
+            if on:
+                warnings.append(f"{name} reported on: run check_stabilisation.py on a twist clip from this phone")
+    if cam.get("clock") == "unknown":
+        warnings.append("camera uses an unknown clock: video and GPS are lined up only to a few tens of ms")
 
     # IMU
     for name in ("gyro", "accel"):

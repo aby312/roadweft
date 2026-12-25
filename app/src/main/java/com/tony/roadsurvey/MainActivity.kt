@@ -1,6 +1,7 @@
 package com.tony.roadsurvey
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
@@ -118,6 +119,11 @@ class MainActivity : AppCompatActivity() {
             },
             onStatus = { msg -> runOnUiThread { if (!isRecording) showStatus(msg) } }
         )
+        val saved = prefs.getString("preset", null)
+        settings = settings.copy(
+            videoPreset = VideoPreset.entries.firstOrNull { it.name == saved } ?: settings.videoPreset,
+            recordAudio = prefs.getBoolean("mic", false)
+        )
         cameraController.updateSettings(settings)
 
         setupControls()
@@ -145,7 +151,23 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        requestMissingPermissions()
+        if (prefs.getBoolean("notice", false)) {
+            requestMissingPermissions()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Before you record")
+                .setMessage(
+                    "Recordings hold video and your exact route. They stay on this phone until you copy or share them. " +
+                        "Start and stop away from home if you will pass them on.\n\nSound is off unless you turn MIC on.\n\n" +
+                        "New phone? Tap PHONE CHECK first, outside, and share the result."
+                )
+                .setCancelable(false)
+                .setPositiveButton("OK") { _, _ ->
+                    prefs.edit().putBoolean("notice", true).apply()
+                    requestMissingPermissions()
+                }
+                .show()
+        }
         findLatestExistingSession()
     }
 
@@ -183,7 +205,44 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    private var phoneCheck = false
+    private val endPhoneCheck = Runnable { if (isRecording) stopSurveyRecording() }
+
+    private fun saveSettings() =
+        prefs.edit().putString("preset", settings.videoPreset.name).putBoolean("mic", settings.recordAudio).apply()
+
+    private fun showPhoneCheck(dir: File) {
+        val ois = cameraController.oisLabel
+        exportExecutor.execute {
+            val text = try {
+                PhoneCheck.evaluate(this, dir, ois).text
+            } catch (t: Throwable) {
+                "Phone check failed: ${t.message}"
+            }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle("Phone check")
+                    .setMessage(text)
+                    .setPositiveButton("Share") { _, _ ->
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                        startActivity(Intent.createChooser(send, "Share phone check"))
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }
+    }
+
     private fun setupControls() {
+        binding.btnPhoneCheck.setOnClickListener {
+            if (isRecording) return@setOnClickListener
+            phoneCheck = true
+            startSurveyRecording()
+            if (!isRecording) phoneCheck = false
+        }
+
         binding.btnRecord.setOnClickListener {
             if (!isRecording) {
                 startSurveyRecording()
@@ -210,6 +269,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnVideoMode.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(videoPreset = settings.videoPreset.next())
+            saveSettings()
             cameraController.updateSettings(settings)
             refreshControlLabels()
             if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
@@ -236,6 +296,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnMic.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(recordAudio = !settings.recordAudio)
+            saveSettings()
+            if (settings.recordAudio && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
             cameraController.updateSettings(settings)
             refreshControlLabels()
         }
@@ -257,7 +321,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             binding.btnExport.isEnabled = false
-            binding.tvSubHud.text = "Exporting ${dir.name} to Download/RoadSurvey..."
+            binding.tvSubHud.text = "Exporting ${dir.name} to Download/Roadweft..."
             exportExecutor.execute {
                 try {
                     val res = SessionExporter.exportToDownloads(this, dir)
@@ -333,6 +397,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     videoRunning = true
                     logEvent("recording started")
+                    if (phoneCheck) uiHandler.postDelayed(endPhoneCheck, PhoneCheck.SECONDS * 1000L)
                     writeSessionMetadata(sessionDir, "recording", 0L, 0L, 0L, 0L, emptyMap(), emptyMap())
                     uiHandler.postDelayed(guardRunnable, 1000L)
                     binding.btnRecord.isEnabled = true
@@ -352,6 +417,7 @@ class MainActivity : AppCompatActivity() {
                     eventsWriter = null
                     RecordingForegroundService.stop(this)
                     isRecording = false
+                    phoneCheck = false
                     currentSessionDir = null
                     setSettingsButtonsEnabled(true)
                     binding.btnRecord.isEnabled = true
@@ -366,6 +432,7 @@ class MainActivity : AppCompatActivity() {
         val sessionDir = currentSessionDir ?: return
         isRecording = false
         uiHandler.removeCallbacks(guardRunnable)
+        uiHandler.removeCallbacks(endPhoneCheck)
 
         val frameCount = cameraController.stopRecording()
         val imuCounts = imuLogger.stopRecording()
@@ -407,6 +474,10 @@ class MainActivity : AppCompatActivity() {
             "SAVED %s (%.1fs | %d frames | %d GPS) — tap EXPORT for Downloads",
             sessionDir.name, durSec, frameCount, gnssCounts["gps_rows"] ?: 0L
         )
+        if (phoneCheck) {
+            phoneCheck = false
+            if (!isDestroyed && !isFinishing) showPhoneCheck(sessionDir)
+        }
     }
 
     private fun dropMarker() {
@@ -445,7 +516,7 @@ class MainActivity : AppCompatActivity() {
             put("display_rotation", currentDisplayRotation())
             // Encoder timestamps may use the clock that stops in deep sleep; this is the difference.
             put("boottime_minus_monotonic_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
-            put("app", "RoadSurveyCam")
+            put("app", "Roadweft")
             put("session_id", sessionDir.name)
             put("device_manufacturer", Build.MANUFACTURER)
             put("device_model", Build.MODEL)
@@ -461,6 +532,8 @@ class MainActivity : AppCompatActivity() {
             put("utc_minus_elapsed_ms_stop", stopUtcMs - (stopElapsedNs / 1_000_000L))
             put("raw_gnss_enabled", settings.logRawGnss)
             put("audio_recorded", settings.recordAudio && hasPermission(Manifest.permission.RECORD_AUDIO))
+            put("app_version", PhoneCheck.appVersion(this@MainActivity))
+            put("imu_clock", imuLogger.clockNames)
             put("camera", cameraController.currentCameraMetadataJson())
             put("sensors", imuLogger.sensorMetadataJson())
             put("counts", JSONObject().apply {
@@ -533,12 +606,16 @@ class MainActivity : AppCompatActivity() {
         val exp = cameraController.exposureNs
         val shutter = if (exp > 0) "1/${1_000_000_000L / exp}" else "--"
         val heat = if (lastThermal >= PowerManager.THERMAL_STATUS_SEVERE) " | PHONE HOT" else ""
-        val imu = if (imuStalled) " | NO IMU" else ""
+        val imu = if (!imuLogger.hasGyro) " | NO GYRO" else if (imuStalled) " | NO IMU" else ""
         val text = String.format(
             Locale.US, "%.1f fps | OIS %s | %s ISO %d | carrier phase %d%s%s",
-            measuredFps, if (cameraController.currentLens.zoomRatio < 1f) "none" else "active", shutter,
+            measuredFps, cameraController.oisLabel, shutter,
             cameraController.iso, g.carrierPhaseSignals, heat, imu
         )
+        if (phoneCheck) {
+            showStatus("PHONE CHECK: aim at something detailed a few metres away and turn the phone gently every way", R.color.status_warn)
+            return
+        }
         val warn = imuStalled || heat.isNotEmpty() || measuredFps < settings.videoPreset.fps * 0.9
         showStatus(text, if (warn) R.color.status_warn else R.color.text_primary)
     }
@@ -557,7 +634,7 @@ class MainActivity : AppCompatActivity() {
             logEvent(if (stalled) "video stalled" else "video running again")
             if (stalled) alarm()
         }
-        val imuDead = SystemClock.elapsedRealtime() - imuLogger.lastGyroMs > 2000L
+        val imuDead = imuLogger.hasGyro && SystemClock.elapsedRealtime() - imuLogger.lastGyroMs > 2000L
         if (imuDead != imuStalled) {
             imuStalled = imuDead
             logEvent(if (imuDead) "imu stalled" else "imu running again")
@@ -628,6 +705,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnMic.isEnabled = enabled
         binding.btnExport.isEnabled = enabled
         binding.btnCamInfo.isEnabled = enabled
+        binding.btnPhoneCheck.isEnabled = enabled
     }
 
     private fun freeStorageGb(): Double {
@@ -667,8 +745,7 @@ class MainActivity : AppCompatActivity() {
         val needed = mutableListOf(
             Manifest.permission.CAMERA,
             Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-            Manifest.permission.RECORD_AUDIO
+            Manifest.permission.ACCESS_COARSE_LOCATION
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)

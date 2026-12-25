@@ -43,5 +43,5 @@ data class SurveySettings(
     val lockInfinityFocus: Boolean = true,
     val disableOis: Boolean = true,
     val logRawGnss: Boolean = true,
-    val recordAudio: Boolean = true
+    val recordAudio: Boolean = false
 )

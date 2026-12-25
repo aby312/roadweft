@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
@@ -65,8 +66,13 @@ class ImuLogger(context: Context) : SensorEventListener {
     private val rotMatrix = FloatArray(9)
     private val eulerAngles = FloatArray(3)
 
+    val hasGyro: Boolean get() = gyroSensor != null
+    private val clocks = ConcurrentHashMap<Int, ClockBase>()
+    val clockNames: String get() = clocks.values.map { it.name }.distinct().sorted().joinToString("+")
+
     fun startMonitoring() {
         if (thread != null) return
+        clocks.clear()
         val ht = HandlerThread("ImuLoggerThread", Process.THREAD_PRIORITY_MORE_FAVORABLE)
         ht.start()
         thread = ht
@@ -166,7 +172,7 @@ class ImuLogger(context: Context) : SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent) {
         val nowNs = SystemClock.elapsedRealtimeNanos()
-        val tsNs = event.timestamp
+        val tsNs = clocks.getOrPut(event.sensor.type) { ClockBase() }.toBoottime(event.timestamp, nowNs, System.nanoTime())
         val v = event.values
 
         when (event.sensor.type) {

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RoadSurveyCam"
+rootProject.name = "Roadweft"
 include(":app")

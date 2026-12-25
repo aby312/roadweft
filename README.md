@@ -1,6 +1,18 @@
-# Road Survey Cam
+# Roadweft
 
-Android Camera2 + GNSS + IMU synchronized road-survey recorder for the OnePlus 13R (Android 15/16).
+Records road video, GNSS and IMU on one clock, for building sim tracks. Android 10 or newer. Built on a OnePlus 13R; other phones adapt automatically but are untested until they pass the phone check.
+
+The name was picked on 25 Dec 2026: no app, GitHub project or company called Roadweft was found, and the .com, .app and .com.au were free. Trademark registers were not searched directly. The app ID is `app.roadweft` and must never change once released. (The code package is still `com.tony.roadsurvey`.)
+
+## Using another phone
+1. Install the APK, allow **Camera** and **Precise location**, and set the app's battery use to **Unrestricted**.
+2. Outside, tap **PHONE CHECK**, aim at something detailed a few metres away and turn the phone gently every way for 20 s. Tap **Share** and send the result. It holds no position.
+3. FAIL on any line means that phone's drives cannot be used yet.
+4. To see whether stabilisation is really off, run `tools/check_stabilisation.py` on that recording. The phone's own flags can be wrong.
+
+The app corrects a camera or sensor that uses the other Android clock (`clock` and `imu_clock` in `session.json`), falls back to H.264 or a smaller size, and steps the size down if no video arrives in 5 s. Sound is off unless MIC is turned on.
+
+**Privacy:** a recording holds the exact route. Start and stop away from home before sharing it.
 
 ## What It Records (per session in `survey_YYYYMMDD_HHMMSS/`)
 All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeNanos()`):
@@ -8,7 +20,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 | File | Contents |
 |---|---|
 | `video_000.mp4`, `video_001.mp4`, ... | Video in 2-minute files with no frames lost between them (`4K30 HEVC` default, about 16 GB/h). A crash can lose only the last file |
-| `audio.aac` | Voice notes; start time is in `session.json` |
+| `audio.aac` | Voice notes, only if MIC is on; start time is in `session.json` |
 | `frames.csv` | Every camera frame: `SENSOR_TIMESTAMP`, exposure, ISO, focus, rolling shutter skew, OIS state, active physical camera |
 | `video_frames.csv` | Every frame that is really in the video files, with its camera timestamp. Join to `frames.csv` on time, **not** on row number |
 | `events.csv` | Camera restarts, stalls, GPS lost and back, IMU stalls, heat warnings |
@@ -29,8 +41,8 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
    & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r app\build\outputs\apk\debug\app-debug.apk
    ```
    Or tap the `.apk` on the phone and allow install from unknown sources.
-3. On first launch, grant **Camera**, **Precise Location**, **Microphone** (for voice notes), and **Notifications** (foreground service).
-4. Set **Battery → Don't optimize** for *Road Survey* in OxygenOS settings for long drives.
+3. On first launch, grant **Camera**, **Precise Location**, and **Notifications** (foreground service). Microphone is asked for only when you turn MIC on.
+4. Set **Battery → Don't optimize** for *Roadweft* in OxygenOS settings for long drives.
 
 ## Before a drive
 1. Developer options → **Force full GNSS measurements** ON. Without it this phone resets its GNSS clock every second and logs no carrier phase, so PPK is impossible.
@@ -48,9 +60,9 @@ The phone beeps if the camera, video or IMU stops, or if it gets too hot. If ano
 - The 2x telephoto is not available to other apps. Camera 0 reports nominal intrinsics; the calibrated ones are under `physical_sub_cameras` in `session.json` (id 2 = main, 3 = ultrawide).
 
 ## Pull & Inspect a Drive Session
-Tap **EXPORT** in the app to copy the latest session into `Download/RoadSurvey/<session>/` (visible directly over USB), or pull directly via ADB:
+Tap **EXPORT** in the app to copy the latest session into `Download/Roadweft/<session>/` (visible directly over USB), or pull directly via ADB:
 ```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pull /sdcard/Android/data/com.tony.roadsurvey/files/surveys/ D:\Data\road-survey-cam\
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pull /sdcard/Android/data/app.roadweft/files/surveys/ D:\Data\road-survey-cam\
 C:\py\shared\Scripts\python.exe tools\inspect_survey.py D:\Data\road-survey-cam\surveys\survey_YYYYMMDD_HHMMSS
 ```
 `inspect_survey.py` says whether the drive is usable and writes `frame_telemetry.csv` (position, speed, bearing, camera pitch and roll for every video frame; `gps_ok` = 0 inside GPS gaps) and `track.gpx`. Test it with `tools/test_inspect_survey.py`.
