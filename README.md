@@ -7,7 +7,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 
 | File | Contents |
 |---|---|
-| `video.mp4` | H.264 video (4K30 / 4K60 / 1080p60 / 1080p30), **EIS forced OFF**, focus lock at infinity, optional OIS off, optional voice-note mic |
+| `video.mp4` | H.265 HEVC / H.264 video (`4K30 HEVC` default ~12.6 GB/hr, `4K30 H264`, `4K60 HEVC`, `1080p 60`, `1080p 30`), **EIS forced OFF**, focus lock at infinity, optional OIS off, optional voice-note mic |
 | `frames.csv` | Per-frame `SENSOR_TIMESTAMP`, `elapsed_realtime_ns`, UTC, exposure, ISO, focal length, focus distance, rolling shutter skew, OIS/EIS state |
 | `gps.csv` | Raw `GPS_PROVIDER` (no OS snapping): full-precision lat/lon, WGS84 & MSL altitude, Doppler speed/accuracy, bearing/accuracy, H/V accuracy, sat count & L5 dual-frequency sat count |
 | `gps_fused.csv` | Concurrent Android `FUSED_PROVIDER` stream |

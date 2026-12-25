@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -106,14 +107,13 @@ class CameraSurveyController(
         startBackground()
 
         val lens = currentLens
-        val openId = lens.logicalParentId ?: lens.cameraId
         val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
         actualVideoSize = chooseVideoSize(chars, activeSettings.videoPreset)
         val previewSize = choosePreviewSize(chars, actualVideoSize)
         configureTextureTransform(displayRotation, previewSize)
 
         try {
-            cameraManager.openCamera(openId, object : CameraDevice.StateCallback() {
+            cameraManager.openCamera(lens.cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     cameraDevice = camera
                     startPreviewSession(camera, lens, previewSize)
@@ -127,11 +127,11 @@ class CameraSurveyController(
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
-                    onError("Camera open error ($error) on ID $openId")
+                    onError("Camera open error ($error) on ID ${lens.cameraId}")
                 }
             }, bgHandler)
         } catch (t: Throwable) {
-            onError("Failed to open camera $openId: ${t.message}")
+            onError("Failed to open camera ${lens.cameraId}: ${t.message}")
         }
     }
 
@@ -142,11 +142,7 @@ class CameraSurveyController(
         val pSurface = Surface(st)
         previewSurface = pSurface
 
-        val outCfg = OutputConfiguration(pSurface).apply {
-            if (lens.isPhysicalSubCamera) {
-                setPhysicalCameraId(lens.cameraId)
-            }
-        }
+        val outCfg = OutputConfiguration(pSurface)
         val executor = bgExecutor ?: return
         val sessionCfg = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
@@ -199,10 +195,20 @@ class CameraSurveyController(
             onFailed("Preview surface unavailable")
             return
         }
+
+        // Stop and close the preview session before reconfiguring surfaces
+        try {
+            captureSession?.stopRepeating()
+            captureSession?.close()
+        } catch (_: Throwable) {
+        }
+        captureSession = null
+
         st.setDefaultBufferSize(previewSize.width, previewSize.height)
         previewSurface?.release()
         val pSurface = Surface(st)
         previewSurface = pSurface
+        configureTextureTransform(displayRotation, previewSize)
 
         val videoFile = File(sessionDir, "video.mp4")
         val useAudio = activeSettings.recordAudio && hasMicPermission
@@ -223,10 +229,15 @@ class CameraSurveyController(
             mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setOutputFile(videoFile.absolutePath)
-            mr.setVideoEncodingBitRate(activeSettings.videoPreset.bitrateBps)
+            val effectiveBitrate = if (actualVideoSize.width <= 1920) {
+                minOf(activeSettings.videoPreset.bitrateBps, if (activeSettings.videoPreset.fps >= 60) 24_000_000 else 14_000_000)
+            } else {
+                activeSettings.videoPreset.bitrateBps
+            }
+            mr.setVideoEncodingBitRate(effectiveBitrate)
             mr.setVideoFrameRate(activeSettings.videoPreset.fps)
             mr.setVideoSize(actualVideoSize.width, actualVideoSize.height)
-            mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            mr.setVideoEncoder(activeSettings.videoPreset.encoder)
             if (useAudio) {
                 mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 mr.setAudioEncodingBitRate(128_000)
@@ -246,24 +257,15 @@ class CameraSurveyController(
 
         framesWriter = BufferedCsvWriter(
             File(sessionDir, "frames.csv"),
-            "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode"
+            "frame_index,sensor_timestamp_ns,elapsed_realtime_ns,utc_ms,exposure_time_ns,iso,focal_length_mm,zoom_ratio,focus_distance_diopters,rolling_shutter_skew_ns,ois_mode,eis_mode"
         )
         frameCounter = 0L
         firstFrameSensorTimestampNs = -1L
         lastFrameSensorTimestampNs = -1L
 
-        val outPreview = OutputConfiguration(pSurface).apply {
-            if (lens.isPhysicalSubCamera) setPhysicalCameraId(lens.cameraId)
-        }
-        val outRecord = OutputConfiguration(rSurface).apply {
-            if (lens.isPhysicalSubCamera) setPhysicalCameraId(lens.cameraId)
-        }
-
+        val outPreview = OutputConfiguration(pSurface)
+        val outRecord = OutputConfiguration(rSurface)
         val executor = bgExecutor ?: return
-        try {
-            captureSession?.close()
-        } catch (_: Throwable) {}
-        captureSession = null
 
         val sessionCfg = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
@@ -322,7 +324,6 @@ class CameraSurveyController(
         framesWriter?.close()
         framesWriter = null
 
-        // Restart live preview
         val cam = cameraDevice
         if (cam != null && textureView.isAvailable) {
             val chars = cameraManager.getCameraCharacteristics(currentLens.cameraId)
@@ -367,6 +368,11 @@ class CameraSurveyController(
             val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
             val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
             val focalMm = result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm
+            val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: currentLens.zoomRatio
+            } else {
+                currentLens.zoomRatio
+            }
             val focusDist = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f
             val rsSkew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L
             val ois = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1
@@ -382,11 +388,21 @@ class CameraSurveyController(
             writer.writeLine(
                 String.format(
                     Locale.US,
-                    "%d,%d,%d,%d,%d,%d,%.3f,%.5f,%d,%d,%d",
+                    "%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.5f,%d,%d,%d",
                     idx, sensorTs, nowNs, nowUtc, exposureNs, iso,
-                    focalMm, focusDist, rsSkew, ois, eis
+                    focalMm, zoom, focusDist, rsSkew, ois, eis
                 )
             )
+        }
+
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: CaptureFailure
+        ) {
+            if (frameCounter == 0L) {
+                onError("Capture failed: reason=${failure.reason} on ${currentLens.label}")
+            }
         }
     }
 
@@ -396,6 +412,15 @@ class CameraSurveyController(
         isRecording: Boolean
     ) {
         val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
+
+        // Select physical lens via Android 11+ CONTROL_ZOOM_RATIO on logical camera (0.6x UW, 1.0x MAIN, 2.0x TELE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val zRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            if (zRange != null) {
+                val clamped = lens.zoomRatio.coerceIn(zRange.lower, zRange.upper)
+                req.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+            }
+        }
 
         // Always force EIS OFF for rigid geometry matching with IMU
         req.set(
@@ -415,7 +440,7 @@ class CameraSurveyController(
         }
 
         // Focus lock at infinity (0.0 diopters) so windshield glare never causes focus hunting
-        if (activeSettings.lockInfinityFocus && lens.supportsManualFocus) {
+        if (activeSettings.lockInfinityFocus && lens.supportsManualFocus && lens.zoomRatio >= 1.0f) {
             req.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             req.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
         } else {
@@ -428,7 +453,6 @@ class CameraSurveyController(
         // Auto-exposure stays ON for bright sun <-> dark Waitakere bush transitions
         req.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
 
-        // Constant FPS range when recording
         val targetFps = activeSettings.videoPreset.fps
         val fpsRange = pickFpsRange(chars, targetFps, fixed = isRecording)
         if (fpsRange != null) {
@@ -450,12 +474,26 @@ class CameraSurveyController(
     private fun chooseVideoSize(chars: CameraCharacteristics, preset: VideoPreset): Size {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return Size(1920, 1080)
         val sizes = map.getOutputSizes(MediaRecorder::class.java) ?: return Size(1920, 1080)
-        sizes.firstOrNull { it.width == preset.width && it.height == preset.height }?.let { return it }
-        // Fallback to largest 16:9 size <= preset
+        val standardSizes = listOf(
+            Size(3840, 2160),
+            Size(2560, 1440),
+            Size(1920, 1080),
+            Size(1280, 720)
+        )
+        for (std in standardSizes) {
+            if (std.width <= preset.width && std.height <= preset.height) {
+                if (sizes.any { it.width == std.width && it.height == std.height }) {
+                    return std
+                }
+            }
+        }
         return sizes
-            .filter { it.width <= preset.width && kotlin.math.abs(it.width.toFloat() / it.height - 16f / 9f) < 0.05f }
+            .filter {
+                it.width <= preset.width &&
+                    it.width % 16 == 0 && it.height % 16 == 0 &&
+                    kotlin.math.abs(it.width.toFloat() / it.height - 16f / 9f) < 0.05f
+            }
             .maxByOrNull { it.width * it.height }
-            ?: sizes.maxByOrNull { it.width * it.height }
             ?: Size(1920, 1080)
     }
 
@@ -504,46 +542,47 @@ class CameraSurveyController(
 
     private fun discoverRearLenses(): List<CameraLensOption> {
         val out = mutableListOf<CameraLensOption>()
-        val seenIds = mutableSetOf<String>()
+        val backIds = cameraManager.cameraIdList.filter { id ->
+            cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                CameraCharacteristics.LENS_FACING_BACK
+        }
+        val primaryId = if ("0" in backIds) "0" else backIds.firstOrNull() ?: return emptyList()
+        val chars = cameraManager.getCameraCharacteristics(primaryId)
+        val zRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        } else {
+            null
+        }
 
-        for (id in cameraManager.cameraIdList) {
-            val chars = cameraManager.getCameraCharacteristics(id)
-            if (chars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) {
-                continue
-            }
-            if (seenIds.add(id)) {
-                out.add(buildLensOption(id, chars, isPhysicalSub = false, logicalParentId = null))
-            }
-            // Also inspect physical sub-cameras behind logical multi-camera IDs
-            val physIds = chars.physicalCameraIds
-            for (pid in physIds) {
-                if (pid !in seenIds) {
-                    try {
-                        val pChars = cameraManager.getCameraCharacteristics(pid)
-                        if (pChars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
-                            seenIds.add(pid)
-                            out.add(buildLensOption(pid, pChars, isPhysicalSub = true, logicalParentId = id))
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
+        // Add logical zoom-ratio stops (reliably supported for 4K/1080p MediaRecorder on Qualcomm/OnePlus HALs)
+        if (zRange != null && zRange.lower <= 0.7f) {
+            out.add(buildLensOption(primaryId, chars, zRange.lower, String.format(Locale.US, "%.1fx UW", zRange.lower)))
+        }
+        out.add(buildLensOption(primaryId, chars, 1.0f, "1.0x MAIN"))
+        if (zRange != null && zRange.upper >= 2.0f) {
+            out.add(buildLensOption(primaryId, chars, 2.0f, "2.0x TELE"))
+        }
+
+        // Also add any other standalone rear camera IDs exposed directly in cameraIdList
+        for (id in backIds) {
+            if (id != primaryId) {
+                val c = cameraManager.getCameraCharacteristics(id)
+                out.add(buildLensOption(id, c, 1.0f, "CAM $id"))
             }
         }
-        // Sort by focal length ascending (ultrawide -> main -> tele)
-        return out.sortedWith(compareBy<CameraLensOption> { it.isPhysicalSubCamera }.thenBy { it.focalLengthMm })
+        return out
     }
 
     private fun pickDefaultLensIndex(options: List<CameraLensOption>): Int {
-        // Prefer standard rear camera ID "0" (main 24mm equiv) if present
-        val idx0 = options.indexOfFirst { it.cameraId == "0" }
-        return if (idx0 >= 0) idx0 else 0
+        val idxMain = options.indexOfFirst { it.zoomRatio == 1.0f }
+        return if (idxMain >= 0) idxMain else 0
     }
 
     private fun buildLensOption(
         id: String,
         chars: CameraCharacteristics,
-        isPhysicalSub: Boolean,
-        logicalParentId: String?
+        zoomRatio: Float,
+        label: String
     ): CameraLensOption {
         val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
         val focalMm = focals?.firstOrNull() ?: 0f
@@ -561,29 +600,15 @@ class CameraSurveyController(
         val intrinsics = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
         val distortion = chars.get(CameraCharacteristics.LENS_DISTORTION)
 
-        val eq35 = if (physSize != null && physSize.width > 0f) {
-            (focalMm * 36f / physSize.width).toInt()
-        } else {
-            0
-        }
-        val tag = when {
-            eq35 in 10..20 -> "UW ${eq35}mm"
-            eq35 in 21..32 -> "MAIN ${eq35}mm"
-            eq35 > 32 -> "TELE ${eq35}mm"
-            else -> String.format(Locale.US, "%.1fmm", focalMm)
-        }
-        val label = if (isPhysicalSub) "ID $id* ($tag)" else "ID $id ($tag)"
-
         return CameraLensOption(
             cameraId = id,
             label = label,
+            zoomRatio = zoomRatio,
             focalLengthMm = focalMm,
             sensorWidthMm = physSize?.width ?: 0f,
             sensorHeightMm = physSize?.height ?: 0f,
             pixelWidth = pixelArray?.width ?: 0,
             pixelHeight = pixelArray?.height ?: 0,
-            isPhysicalSubCamera = isPhysicalSub,
-            logicalParentId = logicalParentId,
             timestampSource = tsSrc,
             supportsManualFocus = minFocusDist > 0f,
             supportsOis = supportsOis,
@@ -605,20 +630,31 @@ class CameraSurveyController(
         val sb = StringBuilder()
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
         sb.appendLine()
-        sb.appendLine("=== Rear Cameras Found (${lensOptions.size}) ===")
+        sb.appendLine("=== Selectable Survey Lenses (${lensOptions.size}) ===")
         for (l in lensOptions) {
-            val mp = (l.pixelWidth.toLong() * l.pixelHeight.toLong()) / 1_000_000.0
             sb.appendLine(
                 String.format(
                     Locale.US,
-                    "• %s | f=%.2fmm | %.1fMP | sensor=%.2fx%.2fmm | ts=%s | MF=%b | OIS=%b",
-                    l.label, l.focalLengthMm, mp, l.sensorWidthMm, l.sensorHeightMm,
-                    l.timestampSource, l.supportsManualFocus, l.supportsOis
+                    "• %s (cam %s, zoom=%.2fx) | ts=%s | MF=%b | OIS=%b",
+                    l.label, l.cameraId, l.zoomRatio, l.timestampSource, l.supportsManualFocus, l.supportsOis
                 )
             )
-            l.intrinsicCalibration?.let {
-                sb.appendLine("  K=[${it.joinToString(", ") { v -> String.format(Locale.US, "%.2f", v) }}]")
+        }
+        sb.appendLine()
+        sb.appendLine("=== Physical Sub-Cameras Behind Logical Cam 0 ===")
+        try {
+            val c0 = cameraManager.getCameraCharacteristics("0")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val zr = c0.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                sb.appendLine("Zoom range: ${zr?.lower}x .. ${zr?.upper}x")
             }
+            for (pid in c0.physicalCameraIds) {
+                val pc = cameraManager.getCameraCharacteristics(pid)
+                val f = pc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
+                val k = pc.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+                sb.appendLine(String.format(Locale.US, "• phys %s: f=%.2fmm | K=%s", pid, f, k?.joinToString(",") { String.format(Locale.US, "%.1f", it) } ?: "n/a"))
+            }
+        } catch (_: Throwable) {
         }
         sb.appendLine()
         val conc = concurrentCameraSets()
@@ -648,8 +684,7 @@ class CameraSurveyController(
         return JSONObject().apply {
             put("camera_id", l.cameraId)
             put("label", l.label)
-            put("is_physical_sub_camera", l.isPhysicalSubCamera)
-            put("logical_parent_id", l.logicalParentId ?: JSONObject.NULL)
+            put("zoom_ratio", l.zoomRatio.toDouble())
             put("focal_length_mm", l.focalLengthMm.toDouble())
             put("sensor_width_mm", l.sensorWidthMm.toDouble())
             put("sensor_height_mm", l.sensorHeightMm.toDouble())
@@ -659,6 +694,7 @@ class CameraSurveyController(
             put("video_width", actualVideoSize.width)
             put("video_height", actualVideoSize.height)
             put("target_fps", activeSettings.videoPreset.fps)
+            put("video_encoder", if (activeSettings.videoPreset.encoder == MediaRecorder.VideoEncoder.HEVC) "HEVC" else "H264")
             put("video_bitrate_bps", activeSettings.videoPreset.bitrateBps)
             put("eis_disabled", true)
             put("ois_disabled", activeSettings.disableOis)
@@ -671,6 +707,22 @@ class CameraSurveyController(
             l.lensDistortion?.let { arr ->
                 put("lens_distortion", JSONArray(arr.map { it.toDouble() }))
             }
+            val physArr = JSONArray()
+            try {
+                val c = cameraManager.getCameraCharacteristics(l.cameraId)
+                for (pid in c.physicalCameraIds) {
+                    val pc = cameraManager.getCameraCharacteristics(pid)
+                    physArr.put(JSONObject().apply {
+                        put("physical_id", pid)
+                        put("focal_length_mm", (pc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f).toDouble())
+                        pc.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)?.let { arr ->
+                            put("intrinsic_calibration", JSONArray(arr.map { it.toDouble() }))
+                        }
+                    })
+                }
+            } catch (_: Throwable) {
+            }
+            put("physical_sub_cameras", physArr)
             val concArr = JSONArray()
             for (set in concurrentCameraSets()) {
                 concArr.put(JSONArray(set.toList()))
