@@ -45,10 +45,10 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 4. Set **Battery → Don't optimize** for *Roadweft* in OxygenOS settings for long drives.
 
 ## Before a drive
-1. Developer options → **Force full GNSS measurements** ON. Without it this phone resets its GNSS clock every second and logs no carrier phase, so PPK is impossible.
+1. PPK does not work on the OnePlus 13R so far: even with Developer options → **Force full GNSS measurements** on (25 Dec 2026, indoors), the GNSS clock still resets every second and no carrier phase is logged. Still to try: a restart after turning it on, and open sky. Normal GPS is unaffected.
 2. Turn the screen lock off or set a long timeout, and plug in power. 4K recording runs warm: keep the phone out of direct sun.
 3. Mount it in landscape. The HUD shows `up` (camera above the horizon) and `level` (picture tilt); aim for level 0.
-4. Outside, press REC and check the status line: about 30 fps and `carrier phase` above 0.
+4. Outside, press REC and check the status line: about 30 fps and a green GPS line.
 
 The phone beeps if the camera, video or IMU stops, or if it gets too hot. If another app takes the camera, it reconnects by itself once the camera is free (tested: 10 s gap, GPS and IMU kept recording). Recording stops and saves when 1.5 GB of storage is left.
 
