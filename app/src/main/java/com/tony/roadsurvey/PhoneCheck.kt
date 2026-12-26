@@ -134,4 +134,7 @@ object KnownPhones {
     private val oneplus13R = Build.MODEL == "CPH2645"
     val eisFlagIsWrong = oneplus13R
     val mainLensOisStuckOn = oneplus13R
+
+    /** 0 dioptres is blurred at every distance on this lens; autofocus on a day of driving sat around this value. */
+    val mainLensFarFocus: Float? = if (oneplus13R) 0.9f else null
 }

@@ -19,6 +19,35 @@ Why (25 Dec 2026, 8 places rebuilt in 3D with each lens): the worst rebuild with
 
 The phone's own exposure adds about 2 to 3 times more gain than the ISO it reports, so expect a higher ISO here for the same picture. The ultrawide stops at ISO 1600. Keep the screen on: the limit does not work while the phone is locked.
 
+## Focus
+**FOCUS: FAR** locks the lens on the far distance. On the OnePlus 13R's main lens that is about 0.9 dioptres on its own scale, taken from where autofocus sat on a day of driving. App 1.3.2 and older locked it at 0 (**FOCUS: INF**), which blurs the whole picture on that lens. Phones whose lens is not calibrated use autofocus. The new setting has not been tried on the phone yet: zoom in on a test clip first.
+
+## ROAD mode: potholes and bumps
+Tap **SHUTTER** until it says **ROAD: 1/1000**. It exposes for the road, not the scenery, and focuses nearer. Needs daylight: in shade the shutter gets slower. It asks for the lens height above the road; depth scales with that number.
+
+The lines on the preview show how far ahead the road is, for a flat road. Road must be visible at a **green line (5 m or nearer)** above the bonnet. If the bonnet hides it, tilting does not help: move the phone higher or further forward.
+
+```powershell
+C:\py\shared\Scripts\python.exe tools\inspect_survey.py <session>
+C:\py\shared\Scripts\python.exe tools\road_surface.py <session> --near 5
+```
+`road_surface.py` writes `road/roughness.csv` (relative shake per 20 m, not IRI), `road/defects.csv` and a picture of each defect. Patches with an error over 8 mm report nothing.
+
+| Simulated road, camera 1.3 m up (26 Dec 2026) | True | Measured |
+|---|---|---|
+| Pothole 60 cm wide | 50 mm | 48 mm |
+| Shallow dish | 25 mm | 22 mm |
+| Bump | 30 mm | 28 mm |
+| Pothole 24 cm wide | 50 mm | **17 mm**: the camera cannot see its floor |
+
+The simulation leaves out lens stabilisation, lens distortion and dull light, so real roads will be worse. **Not yet checked against a real pothole.** An evening drive with the bonnet hiding the nearest 7 m gave errors of about 50 mm: unusable. Test: `tools/test_road_surface.py`.
+
+**Pothole check, about 20 minutes.** Pick a quiet, legal, safe spot and measure only when there is no traffic.
+1. Find 3 to 5 potholes or dips, some over 40 cm wide. Lay a straight edge across each and measure the deepest point, length and width. Photograph each with the ruler.
+2. Mount the phone, measure the lens height, turn on ROAD mode and check the green line.
+3. Drive over each one at 30 and 50 km/h, twice, in daylight with the sun behind. A passenger taps MARK at each.
+4. Compare the depths with `road/defects.csv`.
+
 **Privacy:** a recording holds the exact route. Start and stop away from home before sharing it.
 
 ## What It Records (per session in `survey_YYYYMMDD_HHMMSS/`)

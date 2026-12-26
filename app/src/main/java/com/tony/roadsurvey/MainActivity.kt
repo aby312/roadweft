@@ -1,5 +1,8 @@
 package com.tony.roadsurvey
 
+import android.widget.EditText
+import android.view.View
+import android.text.InputType
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -124,7 +127,8 @@ class MainActivity : AppCompatActivity() {
         settings = settings.copy(
             videoPreset = VideoPreset.entries.firstOrNull { it.name == saved } ?: settings.videoPreset,
             recordAudio = prefs.getBoolean("mic", false),
-            shutterLimit = prefs.getInt("shutter", 200)
+            shutterLimit = prefs.getInt("shutter", 200),
+            cameraHeightM = prefs.getFloat("camera_height", 1.3f).toDouble()
         )
         cameraController.updateSettings(settings)
 
@@ -215,7 +219,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveSettings() =
         prefs.edit().putString("preset", settings.videoPreset.name).putBoolean("mic", settings.recordAudio)
-            .putInt("shutter", settings.shutterLimit).apply()
+            .putInt("shutter", settings.shutterLimit)
+            .putFloat("camera_height", settings.cameraHeightM.toFloat()).apply()
+
+    private fun askCameraHeight() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(Locale.US, "%.2f", settings.cameraHeightM))
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Road mode: lens height above the road, in metres")
+            .setMessage(
+                "Measure it with a tape. Depths are only as right as this number.\n\n" +
+                    "Use the 1.0x MAIN lens. Mount the phone so road shows at a green line (5 m or nearer)."
+            )
+            .setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                val h = input.text.toString().replace(',', '.').toDoubleOrNull()
+                if (h == null || h !in 0.3..4.0) {
+                    Toast.makeText(this, "Height must be 0.3 to 4 m. Kept ${settings.cameraHeightM} m", Toast.LENGTH_LONG).show()
+                } else {
+                    settings = settings.copy(cameraHeightM = h)
+                    saveSettings()
+                    cameraController.updateSettings(settings)
+                }
+            }
+            .show()
+    }
 
     private fun showPhoneCheck(dir: File) {
         val ois = cameraController.oisLabel
@@ -294,10 +325,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnShutter.setOnClickListener {
             if (isRecording) return@setOnClickListener
-            settings = settings.copy(shutterLimit = if (settings.shutterLimit > 0) 0 else 200)
+            settings = settings.copy(
+                shutterLimit = when (settings.shutterLimit) {
+                    200 -> SurveySettings.ROAD_SHUTTER
+                    SurveySettings.ROAD_SHUTTER -> 0
+                    else -> 200
+                }
+            )
             saveSettings()
             cameraController.updateSettings(settings)
             refreshControlLabels()
+            if (settings.roadMode) askCameraHeight()
             if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
                 cameraController.openPreview(currentDisplayRotation())
             }
@@ -605,6 +643,11 @@ class MainActivity : AppCompatActivity() {
             i.gyroHz, i.cameraPitchDeg, i.cameraLevelDeg
         )
 
+        cameraController.pitchUpDeg = i.cameraPitchDeg
+        val guide = settings.roadMode && cameraController.lensOptions.isNotEmpty() && cameraController.currentLens.zoomRatio >= 1f
+        binding.roadGuide.visibility = if (guide) View.VISIBLE else View.GONE
+        if (guide) binding.roadGuide.show(settings.cameraHeightM, i.cameraPitchDeg.toDouble(), cameraController.viewFocal())
+
         val freeGb = freeStorageGb()
         if (isRecording) {
             val sec = ((SystemClock.elapsedRealtimeNanos() - recordStartElapsedNs) / 1_000_000_000L).coerceAtLeast(0L)
@@ -712,10 +755,16 @@ class MainActivity : AppCompatActivity() {
         binding.btnLens.text = lensLabel
         binding.btnVideoMode.text = settings.videoPreset.label
 
-        binding.btnFocus.text = if (settings.lockInfinityFocus) "FOCUS: INF" else "FOCUS: AF"
-        binding.btnFocus.setBackgroundColor(getColor(if (settings.lockInfinityFocus) R.color.btn_active else R.color.btn_bg))
+        val lens = if (cameraController.lensOptions.isNotEmpty()) cameraController.currentLens else null
+        val locked = settings.lockInfinityFocus && lens?.farFocus != null
+        binding.btnFocus.text = when {
+            lens?.supportsManualFocus == false || (lens?.zoomRatio ?: 1f) < 1f -> "FOCUS: FIXED"
+            locked -> "FOCUS: FAR"
+            else -> "FOCUS: AF"
+        }
+        binding.btnFocus.setBackgroundColor(getColor(if (locked) R.color.btn_active else R.color.btn_bg))
 
-        binding.btnShutter.text = if (settings.shutterLimit > 0) "SHUTTER: 1/${settings.shutterLimit}" else "SHUTTER: AUTO"
+        binding.btnShutter.text = if (settings.roadMode) "ROAD: 1/${settings.shutterLimit}" else if (settings.shutterLimit > 0) "SHUTTER: 1/${settings.shutterLimit}" else "SHUTTER: AUTO"
         binding.btnShutter.setBackgroundColor(getColor(if (settings.shutterLimit > 0) R.color.btn_active else R.color.btn_bg))
 
         binding.btnRawGnss.text = if (settings.logRawGnss) "RAW L5: ON" else "RAW L5: OFF"

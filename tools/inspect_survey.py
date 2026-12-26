@@ -150,6 +150,15 @@ def main():
     if slow > 0.2:
         warnings.append(f"{slow:.0%} of frames may be motion-blurred: too dark, or the shutter limit is off")
 
+    if "focus_distance_diopters" in frames[0] and cam.get("zoom_ratio", 1) >= 1:
+        focus = floats(frames, "focus_distance_diopters")
+        jumps = (np.abs(np.diff(focus)) > 0.3).sum()
+        print(f"Focus:    median {np.nanmedian(focus):.2f} dioptres, {jumps} jumps")
+        if meta.get("device_model") == "CPH2645" and np.nanmedian(focus) < 0.5:
+            warnings.append("main lens focused past infinity: the picture is blurred (FOCUS: INF in app 1.3.2 and older)")
+        if jumps > 5:
+            warnings.append("autofocus was hunting: use FOCUS: FAR")
+
     # Phones' own flags can be wrong. On the OnePlus 13R EIS always says on (the video is not cropped for it) and OIS
     # says off while the main lens is stabilising. Measure any phone with check_stabilisation.py.
     known = meta.get("device_model") == "CPH2645"

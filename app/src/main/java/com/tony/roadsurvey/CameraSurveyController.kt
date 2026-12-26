@@ -125,7 +125,30 @@ class CameraSurveyController(
         if (!textureView.isAvailable) return null
         textureView.getBitmap(meterBitmap)
         meterBitmap.getPixels(meterPixels, 0, 64, 0, 0, 64, 36)
-        return meterPixels.sumOf { Color.red(it) * 0.299 + Color.green(it) * 0.587 + Color.blue(it) * 0.114 } / meterPixels.size
+        val rows = if (activeSettings.roadMode) roadRows() else 0..35
+        val cols = if (activeSettings.roadMode) 19..44 else 0..63
+        return rows.sumOf { y ->
+            cols.sumOf { x ->
+                val c = meterPixels[y * 64 + x]
+                Color.red(c) * 0.299 + Color.green(c) * 0.587 + Color.blue(c) * 0.114
+            }
+        } / (rows.count() * cols.count())
+    }
+
+    /** Camera angle above the horizon, set by the screen. */
+    @Volatile var pitchUpDeg = 0f
+
+    /** Focal length in preview pixels on screen. */
+    fun viewFocal(): Double {
+        val shown = maxOf(textureView.width, textureView.height * actualVideoSize.width / actualVideoSize.height)
+        return currentLens.focalLengthMm / currentLens.sensorWidthMm.toDouble() * shown
+    }
+
+    /** Meter rows holding the road 7 to 20 m ahead: nearer is often the bonnet, which may be white or in the sun. */
+    private fun roadRows(): IntRange {
+        fun row(d: Double) = 18 + RoadAim.row(d, activeSettings.cameraHeightM, pitchUpDeg.toDouble(), viewFocal()) * 36 / textureView.height
+        val top = row(20.0).toInt().coerceIn(0, 32)
+        return top..row(7.0).toInt().coerceIn(top + 2, 35)
     }
 
     /** No [luma] means the preview is hidden, so there is nothing to meter: hand exposure back to the phone. */
@@ -602,10 +625,12 @@ class CameraSurveyController(
                 CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
         )
 
-        // Focus lock at infinity (0.0 diopters) so windshield glare never causes focus hunting
-        if (activeSettings.lockInfinityFocus && lens.supportsManualFocus && lens.zoomRatio >= 1.0f) {
+        // Focus lock, so windscreen dirt and glare never cause focus hunting
+        val far = lens.farFocus
+        if (activeSettings.lockInfinityFocus && far != null) {
             req.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-            req.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+            // Focused far away, the road 4 m ahead is about 2 pixels soft at 4K; 6 m keeps both usable.
+            req.set(CaptureRequest.LENS_FOCUS_DISTANCE, if (activeSettings.roadMode) far + 1 / 6f else far)
         } else {
             req.set(
                 CaptureRequest.CONTROL_AF_MODE,
@@ -766,6 +791,14 @@ class CameraSurveyController(
             pixelHeight = pixelArray?.height ?: 0,
             timestampSource = tsSrc,
             supportsManualFocus = minFocusDist > 0f,
+            // Unless the lens is calibrated, 0 dioptres can be well past infinity and blur everything.
+            farFocus = when {
+                minFocusDist <= 0f || zoomRatio < 1f -> null
+                KnownPhones.mainLensFarFocus != null -> KnownPhones.mainLensFarFocus
+                chars.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION) ==
+                    CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> 0f
+                else -> null
+            },
             supportsOis = supportsOis,
             intrinsicCalibration = intrinsics,
             lensDistortion = distortion
@@ -854,6 +887,8 @@ class CameraSurveyController(
             put("clock_offset_ns", cameraClock.offsetNs) // already added to frames.csv
             put("ois_label", oisLabel)
             put("shutter_limit", if (exposureControl != null) activeSettings.shutterLimit else 0)
+            put("road_mode", activeSettings.roadMode)
+            put("camera_height_m", activeSettings.cameraHeightM)
             put("video_bitrate_bps", bitrateFor(activeSettings.videoPreset))
             // Requested versus what the camera reported on the recorded frames.
             put("eis_requested", false)
@@ -865,7 +900,8 @@ class CameraSurveyController(
             put("video_frames", encodedFrames)
             put("video_segments", segments)
             put("audio_start_elapsed_realtime_ns", audioStartNs)
-            put("focus_locked_infinity", activeSettings.lockInfinityFocus)
+            put("focus_locked_infinity", activeSettings.lockInfinityFocus && l.farFocus != null)
+            put("focus_locked_diopters", l.farFocus ?: JSONObject.NULL)
             put("first_frame_sensor_timestamp_ns", firstFrameSensorTimestampNs)
             put("last_frame_sensor_timestamp_ns", lastFrameSensorTimestampNs)
             l.intrinsicCalibration?.let { arr ->

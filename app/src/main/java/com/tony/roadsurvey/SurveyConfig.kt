@@ -33,6 +33,8 @@ data class CameraLensOption(
     val pixelHeight: Int,
     val timestampSource: String,
     val supportsManualFocus: Boolean,
+    /** Focus setting, in dioptres, that is sharp far away. Null = not known, so use autofocus. */
+    val farFocus: Float?,
     val supportsOis: Boolean,
     val intrinsicCalibration: FloatArray?,
     val lensDistortion: FloatArray?
@@ -45,5 +47,14 @@ data class SurveySettings(
     val logRawGnss: Boolean = true,
     val recordAudio: Boolean = false,
     /** Slowest shutter as 1/x s; 0 = leave it to the phone. */
-    val shutterLimit: Int = 200
-)
+    val shutterLimit: Int = 200,
+    /** Lens height above the road, for ROAD mode's distance lines and the depth scale. */
+    val cameraHeightM: Double = 1.3
+) {
+    /** Measures the road surface: fast shutter, exposed and focused for the near road, not the scenery. */
+    val roadMode get() = shutterLimit == ROAD_SHUTTER
+
+    companion object {
+        const val ROAD_SHUTTER = 1000
+    }
+}
