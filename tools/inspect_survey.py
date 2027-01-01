@@ -77,46 +77,56 @@ def camera_angles(rows, display_rotation):
     return pitch, roll
 
 
-def pair_lenses(d, meta, frames, video, vts, ok, warnings):
-    """Match each main frame to the nearest ultrawide frame and write lens_pairs.csv."""
-    wide, wcam = read_csv(d / "wide_frames.csv"), read_csv(d / "wide_camera.csv")
-    info = meta["camera"].get("wide", {})
+def match_two_lenses(d, meta, frames, video, warnings):
+    """For MAIN + WIDE: the row in frames and the true time of each main video frame, and the wide video's rows.
+
+    Both lenses answer one request, so the row in frames.csv pairs them; time alone does not. The OnePlus 13R stamps
+    both videos with one lens's time (which lens changes between recordings), and for many frames gives both lenses
+    that same time, though the ultrawide exposes about 10 ms earlier. So use the frames where it gives both."""
+    offsets = meta["boottime_minus_monotonic_ns"], meta["camera"].get("clock_offset_ns", 0)
+    main = ints(frames, "sensor_timestamp_ns")
+    by_row = {r["frame_index"]: int(r["sensor_timestamp_ns"]) for r in read_csv(d / "wide_camera.csv")}
+    wide = np.array([by_row.get(r["frame_index"], t) for r, t in zip(frames, main)], dtype=np.int64)
+    apart = wide - main
+    told = np.abs(apart) > 1_000_000
+    gap = int(np.median(apart[told])) if told.any() else 0
+
+    def rows(path_rows):
+        t = ints(path_rows, "camera_pts_us") * 1000
+        by_main, by_wide = match_frames(t, main, *offsets), match_frames(t, wide, *offsets)
+        k = np.where(by_main >= 0, by_main, by_wide)
+        stamp = np.where(by_main >= 0, main[k], wide[k])
+        # Whose time is on this video? Ask only the frames where the two differ.
+        ask = (k >= 0) & told[k]
+        return k, stamp, (by_main[ask] < 0).mean() > 0.5 if ask.any() else False
+
+    match, stamp, has_wide_time = rows(video)
+    times = stamp - gap if has_wide_time else stamp
+    wvideo = read_csv(d / "wide_frames.csv")
+    wmatch = rows(wvideo)[0] if wvideo else np.array([], dtype=int)
+
+    info = meta["camera"]["wide"]
     if info.get("ended_early"):
         warnings.append(f"second lens stopped early: {info['ended_early']}")
-    if len(wide) < 2 or len(wcam) < 2:
-        warnings.append("second lens recorded nothing")
-        return
-    sensor = ints(wcam, "sensor_timestamp_ns")
-    # The OnePlus 13R stamps the ultrawide's video with the main lens's time, though it exposes about 10 ms earlier.
-    # So find the frame by either lens's time, then use the ultrawide's own.
-    main_ts = {r["frame_index"]: int(r["sensor_timestamp_ns"]) for r in frames}
-    shared = np.array([main_ts.get(r["frame_index"], -1) for r in wcam], dtype=np.int64)
-    m = max((match_frames(ints(wide, "camera_pts_us") * 1000, stamps, meta["boottime_minus_monotonic_ns"],
-                          meta["camera"].get("clock_offset_ns", 0)) for stamps in (shared, sensor)),
-            key=lambda x: (x >= 0).sum())
-    wide = [r for r, k in zip(wide, m) if k >= 0]
-    if len(wide) < 2:
-        warnings.append("second lens video and camera timestamps do not match")
-        return
-    wts = sensor[m[m >= 0]]
-    i = np.clip(np.searchsorted(wts, vts), 1, len(wts) - 1)
-    i = np.where(vts - wts[i - 1] < wts[i] - vts, i - 1, i)
-    off = (wts[i] - vts) / 1e6
-    paired = np.abs(off) < 500 / meta["camera"]["target_fps"]
+    if (wmatch >= 0).sum() < 2:
+        warnings.append("second lens recorded nothing usable")
+        return match, times
+    where = {k: r for k, r in zip(wmatch, wvideo) if k >= 0}
+    good = [(v, where[k]) for v, k in zip(video, match) if k >= 0 and k in where]
     with (d / "lens_pairs.csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["video_file", "frame_in_file", "wide_file", "wide_frame_in_file", "wide_minus_main_ms"])
-        for v, k, o, p in zip([v for v, good in zip(video, ok) if good], i, off, paired):
-            if p:
-                w.writerow([f"video_{int(v['segment']):03d}.mp4", v["frame_in_segment"],
-                            f"wide_{int(wide[k]['segment']):03d}.mp4", wide[k]["frame_in_segment"], f"{o:.3f}"])
-    good = off[paired] if paired.any() else np.array([np.nan])
-    print(f"2nd lens: {info.get('video_width')}x{info.get('video_height')}, {len(wide)} frames, {rate(wts):.2f} fps, "
-          f"{paired.mean():.1%} of main frames paired, {np.median(good):+.2f} ms apart (spread {np.ptp(good):.2f} ms)")
-    if paired.mean() < 0.99:
-        warnings.append(f"{1 - paired.mean():.1%} of main frames have no ultrawide frame")
-    if np.ptp(good) > 2:
-        warnings.append("time between the two lenses wanders: use lens_pairs.csv, not a fixed offset")
+        for v, x in good:
+            w.writerow([f"video_{int(v['segment']):03d}.mp4", v["frame_in_segment"],
+                        f"wide_{int(x['segment']):03d}.mp4", x["frame_in_segment"], f"{gap / 1e6:.3f}" if told.any() else ""])
+    share = len(good) / max((match >= 0).sum(), 1)
+    print(f"2nd lens: {info.get('video_width')}x{info.get('video_height')}, {len(wvideo)} frames, {share:.1%} of main frames "
+          f"paired, " + (f"{gap / 1e6:+.2f} ms apart (given on {told.mean():.0%} of frames)" if told.any() else "time apart not given"))
+    if share < 0.99:
+        warnings.append(f"{1 - share:.1%} of main frames have no ultrawide frame")
+    if told.any() and np.ptp(apart[told]) > 2_000_000:
+        warnings.append(f"time between the lenses varies by {np.ptp(apart[told]) / 1e6:.1f} ms; lens_pairs.csv has the median")
+    return match, times
 
 
 def write_gpx(gps, path, name):
@@ -172,10 +182,13 @@ def main():
     sensor_ts = ints(frames, "sensor_timestamp_ns")
     match = match_frames(ints(video, "camera_pts_us") * 1000, sensor_ts, meta["boottime_minus_monotonic_ns"],
                          cam.get("clock_offset_ns", 0))
+    times = sensor_ts[match]
+    if "wide" in cam:
+        match, times = match_two_lenses(d, meta, frames, video, warnings)
     ok = match >= 0
     if not ok.any():
         sys.exit("Video and camera timestamps do not match at all.")
-    vts = sensor_ts[match[ok]]
+    vts = times[ok]
     gaps = np.diff(vts) / 1e9
     period = 1 / cam["target_fps"]
     dropped = int(np.round(gaps / period - 1).clip(0).sum())
@@ -192,9 +205,6 @@ def main():
     print(f"Shutter:  limit {f'1/{limit} s' if limit else 'off'}, {slow:.0%} of frames slower than 1/{limit or 200} s")
     if slow > 0.2:
         warnings.append(f"{slow:.0%} of frames may be motion-blurred: too dark, or the shutter limit is off")
-
-    if "wide" in cam:
-        pair_lenses(d, meta, frames, video, vts, ok, warnings)
 
     if "focus_distance_diopters" in frames[0] and cam.get("zoom_ratio", 1) >= 1:
         focus = floats(frames, "focus_distance_diopters")

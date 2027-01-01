@@ -40,7 +40,9 @@ object PhoneCheck {
                     "${n(fps)} of $target fps, longest gap ${n(gapMs, 0)} ms"
             )
             val offsets = listOf(0L, meta.getLong("boottime_minus_monotonic_ns"), cam.getLong("clock_offset_ns"))
-            val matched = offsets.maxOf { o -> video.count { near(sensorTs, it + o) } } / video.size.toDouble()
+            // With two lenses the video may carry either lens's time.
+            val stamps = (sensorTs + column(File(dir, "wide_camera.csv"), "sensor_timestamp_ns")).sorted()
+            val matched = offsets.maxOf { o -> video.count { near(stamps, it + o) } } / video.size.toDouble()
             add(if (matched > 0.95) Level.PASS else Level.FAIL, "Video matched to camera data: ${n(matched * 100, 0)} %")
         }
         cam.optJSONObject("wide")?.let { w ->

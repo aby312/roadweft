@@ -29,8 +29,9 @@ def dump(path, header, rows):
         w.writerows(rows)
 
 
-def run(stamped_by_main):
-    """stamped_by_main: the phone puts the main lens's time on the ultrawide's video, as the OnePlus 13R does."""
+def run(stamps):
+    """stamps, as the OnePlus 13R does in turn:  main: both videos carry the main lens's time
+    wide: both carry the ultrawide's, and 9 in 10 main frames are logged with it too.  own: each carries its own."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "session.json").write_text(json.dumps({
@@ -41,18 +42,20 @@ def run(stamped_by_main):
             "counts": {"gnss_raw_rows": 100, "gnss_carrier_phase_rows": 90}}))
         ft = np.arange(0, 40, 1 / 30)
         ts = T0 + (ft * 1e9).astype(np.int64)
+        wts = ts - 8_000_000  # the ultrawide exposes 8 ms early
+        logged = np.where(np.arange(len(ts)) % 10 > 0, wts, ts) if stamps == "wide" else ts
         dump(d / "frames.csv", "frame_index,sensor_timestamp_ns,exposure_time_ns,ois_mode",
-             [(i, x, 4_000_000, 0) for i, x in enumerate(ts)])
+             [(i, x, 4_000_000, 0) for i, x in enumerate(logged)])
         # The encoder misses the first 3 frames and uses the other clock; new file at frame 600.
         kept = ts[3:]
+        on_video = (wts if stamps == "wide" else ts)[3:]
         dump(d / "video_frames.csv", "video_frame,segment,frame_in_segment,segment_pts_us,camera_pts_us",
-             [(i, i // 600, i % 600, (x - kept[i // 600 * 600]) // 1000, (x - MONO) // 1000) for i, x in enumerate(kept)])
-        # Ultrawide: 8 ms early, other clock, its video misses frames 0-4 and 900.
-        wts = ts - 8_000_000
+             [(i, i // 600, i % 600, (x - on_video[i // 600 * 600]) // 1000, (x - MONO) // 1000) for i, x in enumerate(on_video)])
+        # Ultrawide: other clock, its video misses frames 0-4 and 900.
         dump(d / "wide_camera.csv", "frame_index,sensor_timestamp_ns", list(enumerate(wts)))
         wide_kept = [i for i in range(5, len(ts)) if i != 900]
         dump(d / "wide_frames.csv", "video_frame,segment,frame_in_segment,segment_pts_us,camera_pts_us",
-             [(k, k // 500, k % 500, 0, ((ts if stamped_by_main else wts)[i] - MONO) // 1000) for k, i in enumerate(wide_kept)])
+             [(k, k // 500, k % 500, 0, ((ts if stamps == "main" else wts)[i] - MONO) // 1000) for k, i in enumerate(wide_kept)])
         gt = np.array([t for t in np.arange(-1, 42) if not 30 < t < 36], dtype=float)
         n, e, v, b = truth(np.maximum(gt, 0))
         dump(d / "gps.csv", "fix_elapsed_realtime_ns,fix_utc_ms,lat_deg,lon_deg,alt_wgs84_m,alt_msl_m,speed_mps,bearing_deg,horiz_acc_m",
@@ -99,5 +102,5 @@ def run(stamped_by_main):
 
 
 if __name__ == "__main__":
-    run(True)
-    run(False)
+    for how in ("main", "wide", "own"):
+        run(how)
