@@ -20,7 +20,7 @@ Why (25 Dec 2026, 8 places rebuilt in 3D with each lens): the worst rebuild with
 The phone's own exposure adds about 2 to 3 times more gain than the ISO it reports, so expect a higher ISO here for the same picture. The ultrawide stops at ISO 1600. Keep the screen on: the limit does not work while the phone is locked.
 
 ## Focus
-**FOCUS: FAR** locks the lens on the far distance. On the OnePlus 13R's main lens that is about 0.9 dioptres on its own scale, taken from where autofocus sat on a day of driving. App 1.3.2 and older locked it at 0 (**FOCUS: INF**), which blurs the whole picture on that lens. Phones whose lens is not calibrated use autofocus. The new setting has not been tried on the phone yet: zoom in on a test clip first.
+**FOCUS: FAR** locks the lens on the far distance. On the OnePlus 13R's main lens that is about 0.9 dioptres on its own scale, taken from where autofocus sat on a day of driving. App 1.3.2 and older locked it at 0 (**FOCUS: INF**), which blurs the whole picture on that lens. Phones whose lens is not calibrated use autofocus. Checked on a still phone in daylight: houses and power lines across a road are sharp. Not yet checked in a moving car.
 
 ## ROAD mode: potholes and bumps
 Tap **SHUTTER** until it says **ROAD: 1/1000**. It exposes for the road, not the scenery, and focuses nearer. Needs daylight: in shade the shutter gets slower. It asks for the lens height above the road; depth scales with that number.
