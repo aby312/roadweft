@@ -80,9 +80,9 @@ def camera_angles(rows, display_rotation):
 def match_two_lenses(d, meta, frames, video, warnings):
     """For MAIN + WIDE: the row in frames and the true time of each main video frame, and the wide video's rows.
 
-    Both lenses answer one request, so the row in frames.csv pairs them; time alone does not. The OnePlus 13R stamps
-    both videos with one lens's time (which lens changes between recordings), and for many frames gives both lenses
-    that same time, though the ultrawide exposes about 10 ms earlier. So use the frames where it gives both."""
+    The OnePlus 13R stamps both videos with one lens's time (which lens changes between recordings), and for many
+    frames gives both lenses that same time. Really they are a fixed time apart, up to a frame, different in each
+    recording. So take that time from the frames where both are given, then pair on real time."""
     offsets = meta["boottime_minus_monotonic_ns"], meta["camera"].get("clock_offset_ns", 0)
     main = ints(frames, "sensor_timestamp_ns")
     by_row = {r["frame_index"]: int(r["sensor_timestamp_ns"]) for r in read_csv(d / "wide_camera.csv")}
@@ -103,7 +103,10 @@ def match_two_lenses(d, meta, frames, video, warnings):
     match, stamp, has_wide_time = rows(video)
     times = stamp - gap if has_wide_time else stamp
     wvideo = read_csv(d / "wide_frames.csv")
-    wmatch = rows(wvideo)[0] if wvideo else np.array([], dtype=int)
+    wmatch = np.array([], dtype=int)
+    if wvideo:
+        wmatch, wtimes, has_wide_time = rows(wvideo)
+        wtimes = (wtimes if has_wide_time else wtimes + gap)[wmatch >= 0]
 
     info = meta["camera"]["wide"]
     if info.get("ended_early"):
@@ -111,21 +114,25 @@ def match_two_lenses(d, meta, frames, video, warnings):
     if (wmatch >= 0).sum() < 2:
         warnings.append("second lens recorded nothing usable")
         return match, times
-    where = {k: r for k, r in zip(wmatch, wvideo) if k >= 0}
-    good = [(v, where[k]) for v, k in zip(video, match) if k >= 0 and k in where]
+    wrows = [r for r, k in zip(wvideo, wmatch) if k >= 0]
+    i = np.clip(np.searchsorted(wtimes, times), 1, len(wtimes) - 1)
+    i = np.where(times - wtimes[i - 1] < wtimes[i] - times, i - 1, i)
+    off = (wtimes[i] - times) / 1e6
+    half_frame = 500 / meta["camera"]["target_fps"] + 1
+    good = [(v, wrows[j], o) for v, k, j, o in zip(video, match, i, off) if k >= 0 and abs(o) < half_frame]
     with (d / "lens_pairs.csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["video_file", "frame_in_file", "wide_file", "wide_frame_in_file", "wide_minus_main_ms"])
-        for v, x in good:
+        for v, x, o in good:
             w.writerow([f"video_{int(v['segment']):03d}.mp4", v["frame_in_segment"],
-                        f"wide_{int(x['segment']):03d}.mp4", x["frame_in_segment"], f"{gap / 1e6:.3f}" if told.any() else ""])
+                        f"wide_{int(x['segment']):03d}.mp4", x["frame_in_segment"], f"{o:.3f}" if told.any() else ""])
     share = len(good) / max((match >= 0).sum(), 1)
     print(f"2nd lens: {info.get('video_width')}x{info.get('video_height')}, {len(wvideo)} frames, {share:.1%} of main frames "
-          f"paired, " + (f"{gap / 1e6:+.2f} ms apart (given on {told.mean():.0%} of frames)" if told.any() else "time apart not given"))
+          f"paired, " + (f"{np.median([o for *_, o in good] or [0]):+.2f} ms apart (given on {told.mean():.0%} of frames)" if told.any() else "time apart not given"))
     if share < 0.99:
         warnings.append(f"{1 - share:.1%} of main frames have no ultrawide frame")
-    if told.any() and np.ptp(apart[told]) > 2_000_000:
-        warnings.append(f"time between the lenses varies by {np.ptp(apart[told]) / 1e6:.1f} ms; lens_pairs.csv has the median")
+    if told.any() and np.ptp(np.percentile(apart[told], [5, 95])) > 2_000_000:
+        warnings.append("time between the lenses wanders; lens_pairs.csv assumes it is steady")
     return match, times
 
 

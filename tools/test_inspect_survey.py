@@ -29,9 +29,10 @@ def dump(path, header, rows):
         w.writerows(rows)
 
 
-def run(stamps):
+def run(stamps, late_ms):
     """stamps, as the OnePlus 13R does in turn:  main: both videos carry the main lens's time
-    wide: both carry the ultrawide's, and 9 in 10 main frames are logged with it too.  own: each carries its own."""
+    wide: both carry the ultrawide's, and 9 in 10 main frames are logged with it too.  own: each carries its own.
+    late_ms: how long after the main lens the ultrawide exposes; over half a frame, the one before is nearer."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "session.json").write_text(json.dumps({
@@ -42,7 +43,7 @@ def run(stamps):
             "counts": {"gnss_raw_rows": 100, "gnss_carrier_phase_rows": 90}}))
         ft = np.arange(0, 40, 1 / 30)
         ts = T0 + (ft * 1e9).astype(np.int64)
-        wts = ts - 8_000_000  # the ultrawide exposes 8 ms early
+        wts = ts + late_ms * 1_000_000
         logged = np.where(np.arange(len(ts)) % 10 > 0, wts, ts) if stamps == "wide" else ts
         dump(d / "frames.csv", "frame_index,sensor_timestamp_ns,exposure_time_ns,ois_mode",
              [(i, x, 4_000_000, 0) for i, x in enumerate(logged)])
@@ -79,11 +80,12 @@ def run(stamps):
         assert (rows[600]["video_file"], rows[600]["frame_in_file"]) == ("video_001.mp4", "0")
         with (d / "lens_pairs.csv").open() as f:
             pairs = list(csv.DictReader(f))
-        assert len(pairs) == len(wide_kept), "wrong number of lens pairs"
+        shift = 1 if late_ms > 17 else 0
+        assert len(pairs) == len(wide_kept) - shift, "wrong number of lens pairs"
         for p in pairs:
             i = int(p["video_file"][6:9]) * 600 + int(p["frame_in_file"]) + 3
             k = int(p["wide_file"][5:8]) * 500 + int(p["wide_frame_in_file"])
-            assert wide_kept[k] == i and abs(float(p["wide_minus_main_ms"]) + 8) < 0.01, ("wrong lens pair", p)
+            assert wide_kept[k] == i - shift and abs(float(p["wide_minus_main_ms"]) - late_ms + shift * 1000 / 30) < 0.01, ("wrong lens pair", p)
         t = (kept - T0) / 1e9
         n, e, _, b = truth(t)
         dn = (np.array([float(r["lat_deg"]) for r in rows]) - LAT0) * M_LAT - n
@@ -102,5 +104,5 @@ def run(stamps):
 
 
 if __name__ == "__main__":
-    for how in ("main", "wide", "own"):
-        run(how)
+    for stamps, late_ms in (("main", -8), ("wide", -8), ("own", -8), ("main", 18)):
+        run(stamps, late_ms)
