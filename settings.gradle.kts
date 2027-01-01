@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Roadweft"
+rootProject.name = "BumpMap"
 include(":app")

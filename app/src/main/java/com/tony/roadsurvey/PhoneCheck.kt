@@ -110,7 +110,7 @@ object PhoneCheck {
             else -> "GOOD"
         }
         val text = buildString {
-            appendLine("Roadweft phone check: $verdict")
+            appendLine("Bump Map phone check: $verdict")
             appendLine("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, app ${appVersion(context)}")
             appendLine("Lens: ${cam.getString("label")}, camera ${cam.getString("camera_id")}")
             appendLine()

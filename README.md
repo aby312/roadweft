@@ -1,8 +1,8 @@
-# Roadweft
+# Bump Map
 
 Records road video, GNSS and IMU on one clock, for building sim tracks. Android 10 or newer. Built on a OnePlus 13R; other phones adapt automatically but are untested until they pass the phone check.
 
-The name was picked on 25 Dec 2026: no app, GitHub project or company called Roadweft was found, and the .com, .app and .com.au were free. Trademark registers were not searched directly. The app ID is `app.roadweft` and must never change once released. (The code package is still `com.tony.roadsurvey`.)
+Called Roadweft until 2 Jan 2027. The app ID stays `app.roadweft`, so updates install over older versions and keep their recordings. The GitHub repo is still `roadweft`. (The code package is still `com.tony.roadsurvey`.)
 
 ## Using another phone
 1. Install the APK, allow **Camera** and **Precise location**, and set the app's battery use to **Unrestricted**.
@@ -86,7 +86,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
    ```
    Or tap the `.apk` on the phone and allow install from unknown sources.
 3. On first launch, grant **Camera**, **Precise Location**, and **Notifications** (foreground service). Microphone is asked for only when you turn MIC on.
-4. Set **Battery → Don't optimize** for *Roadweft* in OxygenOS settings for long drives.
+4. Set **Battery → Don't optimize** for *Bump Map* in OxygenOS settings for long drives.
 
 ## Before a drive
 1. PPK does not work on the OnePlus 13R so far: even with Developer options → **Force full GNSS measurements** on (25 Dec 2026, indoors), the GNSS clock still resets every second and no carrier phase is logged. Still to try: a restart after turning it on, and open sky. Normal GPS is unaffected.
@@ -106,7 +106,7 @@ The phone beeps if the camera, video or IMU stops, or if it gets too hot. If ano
 - The 2x telephoto is not available to other apps. Camera 0 reports nominal intrinsics; the calibrated ones are under `physical_sub_cameras` in `session.json` (id 2 = main, 3 = ultrawide).
 
 ## Pull & Inspect a Drive Session
-Tap **EXPORT** in the app to copy the latest session into `Download/Roadweft/<session>/` (visible directly over USB), or pull directly via ADB:
+Tap **EXPORT** in the app to copy the latest session into `Download/Bump Map/<session>/` (visible directly over USB), or pull directly via ADB:
 ```powershell
 & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" pull /sdcard/Android/data/app.roadweft/files/surveys/ D:\Data\road-survey-cam\
 C:\py\shared\Scripts\python.exe tools\inspect_survey.py D:\Data\road-survey-cam\surveys\survey_YYYYMMDD_HHMMSS

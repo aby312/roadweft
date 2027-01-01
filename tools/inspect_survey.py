@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Check a Roadweft session and line its data up with the video.
+Check a Bump Map session and line its data up with the video.
 
 Prints whether the recording is usable (stabilisation, dropped frames, GPS, IMU, carrier phase) and writes
   frame_telemetry.csv  one row per frame that is really in the video files
@@ -138,7 +138,7 @@ def match_two_lenses(d, meta, frames, video, warnings):
 
 def write_gpx(gps, path, name):
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
-           '<gpx version="1.1" creator="Roadweft" xmlns="http://www.topografix.com/GPX/1/1">',
+           '<gpx version="1.1" creator="Bump Map" xmlns="http://www.topografix.com/GPX/1/1">',
            f"  <trk><name>{escape(name)}</name><trkseg>"]
     key = altitude_key(gps)
     for r in gps:

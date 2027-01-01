@@ -381,7 +381,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             binding.btnExport.isEnabled = false
-            binding.tvSubHud.text = "Exporting ${dir.name} to Download/Roadweft..."
+            binding.tvSubHud.text = "Exporting ${dir.name} to Download/Bump Map..."
             exportExecutor.execute {
                 try {
                     val res = SessionExporter.exportToDownloads(this, dir)
@@ -585,7 +585,7 @@ class MainActivity : AppCompatActivity() {
             put("display_rotation", currentDisplayRotation())
             // Encoder timestamps may use the clock that stops in deep sleep; this is the difference.
             put("boottime_minus_monotonic_ns", SystemClock.elapsedRealtimeNanos() - System.nanoTime())
-            put("app", "Roadweft")
+            put("app", "Bump Map")
             put("session_id", sessionDir.name)
             put("device_manufacturer", Build.MANUFACTURER)
             put("device_model", Build.MODEL)

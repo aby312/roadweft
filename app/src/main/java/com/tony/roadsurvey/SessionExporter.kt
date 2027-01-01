@@ -9,7 +9,7 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Copies a finished survey session folder into public Download/Roadweft/<session>/
+ * Copies a finished survey session folder into public Download/Bump Map/<session>/
  * via MediaStore.Downloads (zero extra storage permissions on Android 10-15).
  */
 object SessionExporter {
@@ -22,7 +22,7 @@ object SessionExporter {
 
     fun exportToDownloads(context: Context, sessionDir: File): ExportResult {
         val resolver = context.contentResolver
-        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Roadweft/${sessionDir.name}"
+        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Bump Map/${sessionDir.name}"
         var count = 0
         var bytes = 0L
 

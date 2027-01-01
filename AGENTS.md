@@ -1,9 +1,9 @@
-# Roadweft (`road-survey-cam`)
+# Bump Map (`road-survey-cam`)
 
 Android Camera2 + GNSS + IMU synchronized road-survey recorder built on a OnePlus 13R, meant for any Android 10+ phone, to capture survey drives for building accurate sim tracks (e.g. `scenic-drive-nz`).
 
 ## Architecture
-- Pure Kotlin Android app (app ID `app.roadweft`, code package `com.tony.roadsurvey`, minSdk 29, targetSdk 35).
+- Pure Kotlin Android app (app ID `app.roadweft`, from the old name Roadweft: never change it, code package `com.tony.roadsurvey`, minSdk 29, targetSdk 35).
 - All streams share one monotonic hardware clock (`SystemClock.elapsedRealtimeNanos()`):
   - `video_NNN.mp4` (MediaCodec, 2-minute segments) + `frames.csv` (every camera frame) + `video_frames.csv` (every encoded frame, joined by camera timestamp, never by row).
   - `gps.csv` (raw `GPS_PROVIDER`: lat, lon, WGS84 + MSL altitude, Doppler speed, bearing, accuracies, sat/L5 counts) + `gps_fused.csv`.

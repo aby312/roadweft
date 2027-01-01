@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Measure the road surface from a Roadweft recording: potholes and bumps from the video, roughness from the accelerometer.
+Measure the road surface from a Bump Map recording: potholes and bumps from the video, roughness from the accelerometer.
 
   C:/py/shared/Scripts/python.exe tools/road_surface.py <session> [--height 1.30] [--near 5] [--at 12.5] [--jobs 4]
 
