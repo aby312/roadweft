@@ -128,8 +128,11 @@ class MainActivity : AppCompatActivity() {
             videoPreset = VideoPreset.entries.firstOrNull { it.name == saved } ?: settings.videoPreset,
             recordAudio = prefs.getBoolean("mic", false),
             shutterLimit = prefs.getInt("shutter", 200),
-            cameraHeightM = prefs.getFloat("camera_height", 1.3f).toDouble()
+            cameraHeightM = prefs.getFloat("camera_height", 1.3f).toDouble(),
+            lockInfinityFocus = prefs.getBoolean("focus_far", true),
+            logRawGnss = prefs.getBoolean("raw_gnss", true)
         )
+        cameraController.selectLens(prefs.getString("lens", null))
         cameraController.updateSettings(settings)
 
         setupControls()
@@ -220,6 +223,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveSettings() =
         prefs.edit().putString("preset", settings.videoPreset.name).putBoolean("mic", settings.recordAudio)
             .putInt("shutter", settings.shutterLimit)
+            .putBoolean("focus_far", settings.lockInfinityFocus).putBoolean("raw_gnss", settings.logRawGnss)
             .putFloat("camera_height", settings.cameraHeightM.toFloat()).apply()
 
     private fun askCameraHeight() {
@@ -295,7 +299,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnLens.setOnClickListener {
             if (isRecording) return@setOnClickListener
-            cameraController.selectNextLens()
+            prefs.edit().putString("lens", cameraController.selectNextLens().label).apply()
             refreshControlLabels()
             if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
                 cameraController.openPreview(currentDisplayRotation())
@@ -316,6 +320,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnFocus.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(lockInfinityFocus = !settings.lockInfinityFocus)
+            saveSettings()
             cameraController.updateSettings(settings)
             refreshControlLabels()
             if (hasPermission(Manifest.permission.CAMERA) && binding.texturePreview.isAvailable) {
@@ -344,6 +349,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnRawGnss.setOnClickListener {
             if (isRecording) return@setOnClickListener
             settings = settings.copy(logRawGnss = !settings.logRawGnss)
+            saveSettings()
             refreshControlLabels()
         }
 
@@ -676,8 +682,8 @@ class MainActivity : AppCompatActivity() {
         val heat = if (lastThermal >= PowerManager.THERMAL_STATUS_SEVERE) " | PHONE HOT" else ""
         val imu = if (!imuLogger.hasGyro) " | NO GYRO" else if (imuStalled) " | NO IMU" else ""
         val text = String.format(
-            Locale.US, "%.1f fps | OIS %s | %s ISO %d | carrier phase %d%s%s",
-            measuredFps, cameraController.oisLabel, shutter,
+            Locale.US, "%s%.1f fps | OIS %s | %s ISO %d | carrier phase %d%s%s",
+            if (cameraController.wideRecording) "2 LENSES | " else "", measuredFps, cameraController.oisLabel, shutter,
             cameraController.iso, g.carrierPhaseSignals, heat, imu
         )
         if (phoneCheck) {
@@ -738,7 +744,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Recording time the free storage allows at the chosen bitrate, with 20 % for encoder overshoot. */
     private fun timeLeft(freeGb: Double): String {
-        val bytesPerSec = settings.videoPreset.bitrateBps / 8.0 * 1.2 + 150_000
+        val bytesPerSec = (if (cameraController.lensOptions.isEmpty()) settings.videoPreset.bitrateBps else cameraController.totalBitrate()) / 8.0 * 1.2 + 150_000
         val min = ((freeGb - 1.5).coerceAtLeast(0.0) * 1024 * 1024 * 1024 / bytesPerSec / 60).toInt()
         return String.format(Locale.US, "%dh%02d left", min / 60, min % 60)
     }

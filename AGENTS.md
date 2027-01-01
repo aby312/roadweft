@@ -20,4 +20,5 @@ Android Camera2 + GNSS + IMU synchronized road-survey recorder built on a OnePlu
 - `ClockBase` puts every camera and sensor timestamp on boottime; anything measured wrong on one phone goes in `KnownPhones`.
 - Test the inspector: `C:/py/shared/Scripts/python.exe tools/test_inspect_survey.py`.
 - Test the road surface tool (25 s, simulated potholes): `C:/py/shared/Scripts/python.exe tools/test_road_surface.py`.
+- `MAIN + WIDE` records both physical lenses behind camera 0. A fault in the second lens must never stop the main video (`endWide`).
 - A lens reporting `APPROXIMATE` focus calibration must not be locked at 0 dioptres; see `farFocus`.

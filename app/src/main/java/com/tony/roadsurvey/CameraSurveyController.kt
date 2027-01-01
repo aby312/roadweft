@@ -53,6 +53,16 @@ class CameraSurveyController(
     private var captureSession: CameraCaptureSession? = null
     private var encoder: SegmentedVideoEncoder? = null
     private var audio: MediaRecorder? = null
+
+    // Second lens. Anything that goes wrong with it ends only its own video, never the main one.
+    private var wideEncoder: SegmentedVideoEncoder? = null
+    @Volatile private var wideWriter: BufferedCsvWriter? = null
+    private var wideSize: Size? = null
+    private var wideFramesAtLoss = 0L
+    private var wideFrames = 0L
+    private var wideSegments = 0
+    private var wideEnded = ""
+    val wideRecording: Boolean get() = wideEncoder != null
     private var previewSurface: Surface? = null
     private var displayRotation = Surface.ROTATION_90
     private var generation = 0
@@ -231,6 +241,11 @@ class CameraSurveyController(
         done.await(8, TimeUnit.SECONDS)
     }
 
+    fun selectLens(label: String?) {
+        val i = lensOptions.indexOfFirst { it.label == label }
+        if (i >= 0) selectedLensIndex = i
+    }
+
     fun selectNextLens(): CameraLensOption {
         if (lensOptions.size > 1) {
             selectedLensIndex = (selectedLensIndex + 1) % lensOptions.size
@@ -263,6 +278,7 @@ class CameraSurveyController(
         if (!recording) {
             val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
             actualVideoSize = videoSizes(chars, activeSettings.videoPreset).first()
+            wideSize = lens.wide?.let { wideSizes(it).firstOrNull() }
             cameraClock = ClockBase(lens.timestampSource == "REALTIME")
             exposureControl = newExposureControl(chars)
             manualExposure = false
@@ -297,6 +313,10 @@ class CameraSurveyController(
     private fun cameraLost(reason: String) {
         closeCamera()
         if (recording) cameraRestarts++
+        wideEncoder?.let {
+            // No new ultrawide frames since the last failure: two lenses are likely the cause.
+            if (it.frameCount == wideFramesAtLoss) endWide("camera failed with two lenses") else wideFramesAtLoss = it.frameCount
+        }
         onError("$reason, retrying")
         val gen = generation
         bgHandler?.postDelayed({ if (wantOpen && gen == generation) openCamera() }, RETRY_MS)
@@ -308,6 +328,9 @@ class CameraSurveyController(
             val enc = encoder
             if (enc != null && enc.frameCount == 0L && SystemClock.elapsedRealtime() - encoderStartMs > NO_VIDEO_MS) {
                 stepDownVideo()
+            } else if (wideEncoder?.frameCount == 0L && SystemClock.elapsedRealtime() - encoderStartMs > NO_VIDEO_MS) {
+                endWide("no video from it")
+                configureSession()
             } else if (cameraDevice != null && SystemClock.elapsedRealtime() - lastFrameArrivalMs > STALL_MS) {
                 lastFrameArrivalMs = SystemClock.elapsedRealtime()
                 cameraLost("No camera frames for ${STALL_MS / 1000} s")
@@ -334,6 +357,8 @@ class CameraSurveyController(
             }
             val enc = encoder
             if (enc != null) targets.add(enc.surface)
+            val wide = wideEncoder
+            if (wide != null) targets.add(wide.surface)
             if (targets.isEmpty()) return
 
             val req = camera.createCaptureRequest(
@@ -348,11 +373,16 @@ class CameraSurveyController(
 
             val cfg = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
-                targets.map { OutputConfiguration(it) },
+                targets.map { target ->
+                    OutputConfiguration(target).apply {
+                        // The preview too: the OnePlus 13R refuses two lenses beside an ordinary preview (2 Jan 2027).
+                        if (wide != null) setPhysicalCameraId(if (target === wide.surface) lens.wide!!.id else lens.wide!!.mainId)
+                    }
+                },
                 executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        if (gen != generation || enc !== encoder) return
+                        if (gen != generation || enc !== encoder || wide !== wideEncoder) return
                         captureSession = session
                         try {
                             session.setRepeatingRequest(request, frameCaptureCallback, bgHandler)
@@ -414,6 +444,7 @@ class CameraSurveyController(
                 )
                 recordDir = sessionDir
                 openEncoder()
+                openWide()
             } catch (t: Throwable) {
                 framesWriter?.close()
                 framesWriter = null
@@ -447,7 +478,7 @@ class CameraSurveyController(
                 try {
                     actualVideoSize = size
                     encoder = SegmentedVideoEncoder(
-                        recordDir!!, size, preset.fps, bitrateFor(preset), mime, orientationHint, onError
+                        recordDir!!, size, preset.fps, bitrateFor(preset), mime, orientationHint, onFailure = onError
                     )
                     videoMime = mime
                     encoderStartMs = SystemClock.elapsedRealtime()
@@ -458,6 +489,52 @@ class CameraSurveyController(
             }
         }
         throw last ?: IllegalStateException("no usable video size")
+    }
+
+    private fun openWide() {
+        wideFramesAtLoss = 0L
+        wideFrames = 0L
+        wideSegments = 0
+        wideEnded = ""
+        val wide = currentLens.wide ?: return
+        var last: Throwable? = null
+        for (size in wideSizes(wide)) {
+            try {
+                wideEncoder = SegmentedVideoEncoder(
+                    recordDir!!, size, activeSettings.videoPreset.fps, wideBitrate(size), videoMime, orientationHint, "wide"
+                ) { onError("Second lens: $it") }
+                wideSize = size
+                wideWriter = BufferedCsvWriter(
+                    File(recordDir!!, "wide_camera.csv"),
+                    "frame_index,sensor_timestamp_ns,exposure_time_ns,iso,focus_distance_diopters,rolling_shutter_skew_ns,crop_left,crop_top,crop_right,crop_bottom"
+                )
+                return
+            } catch (t: Throwable) {
+                last = t
+            }
+        }
+        wideEnded = last?.message ?: "no size at ${activeSettings.videoPreset.fps} fps"
+        onError("Second lens off ($wideEnded). Main lens carries on")
+    }
+
+    /** Finish the ultrawide's files. The caller sets up the camera again without it. */
+    private fun endWide(reason: String) {
+        val w = wideEncoder ?: return
+        try { captureSession?.stopRepeating() } catch (_: Throwable) {}
+        try { captureSession?.abortCaptures() } catch (_: Throwable) {}
+        captureSession = null
+        finishWide(w)
+        wideEnded = reason
+        onError("Second lens stopped: $reason. Main lens carries on")
+    }
+
+    private fun finishWide(w: SegmentedVideoEncoder) {
+        wideEncoder = null
+        w.stop()
+        wideFrames = w.frameCount
+        wideSegments = w.segmentCount
+        wideWriter?.close()
+        wideWriter = null
     }
 
     /** The camera accepted the size but delivers nothing, as 4K does on some ultrawides. Try the next one down. */
@@ -497,6 +574,7 @@ class CameraSurveyController(
             enc?.stop()
             encodedFrames = enc?.frameCount ?: 0L
             segments = enc?.segmentCount ?: 0
+            wideEncoder?.let { finishWide(it) }
             framesWriter?.close()
             framesWriter = null
             configureSession()
@@ -548,43 +626,61 @@ class CameraSurveyController(
         ) {
             if (session !== captureSession) return
             lastFrameArrivalMs = SystemClock.elapsedRealtime()
+            // With two lenses each has its own result, and the shared one may describe either.
+            @Suppress("DEPRECATION")
+            val each = if (wideEncoder != null) result.physicalCameraResults else emptyMap()
+            val main: CaptureResult = each[currentLens.wide?.mainId] ?: result
             val eis = result.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE) ?: -1
-            val ois = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1
-            val exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
-            val sens = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
+            val ois = main.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE) ?: -1
+            val exp = main.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L
+            val sens = main.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1
             val phys = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: ""
             exposureNs = exp
             iso = sens
             activePhysicalId = phys
             reportedOis = ois
             aeSettled = result.get(CaptureResult.CONTROL_AE_STATE) == CameraMetadata.CONTROL_AE_STATE_CONVERGED
-            val rawTs = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
+            val rawTs = main.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
             val bootNow = SystemClock.elapsedRealtimeNanos()
             val sensorTs = if (rawTs > 0L) cameraClock.toBoottime(rawTs, bootNow, System.nanoTime()) else -1L
 
             if (!recording) return
             val writer = framesWriter ?: return
-            val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val zoom = if (wideEncoder == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 result.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: currentLens.zoomRatio
             } else {
                 currentLens.zoomRatio
             }
-            val crop = result.get(CaptureResult.SCALER_CROP_REGION)
+            val crop = main.get(CaptureResult.SCALER_CROP_REGION)
             if (sensorTs > 0L) {
                 if (firstFrameSensorTimestampNs < 0L) firstFrameSensorTimestampNs = sensorTs
                 lastFrameSensorTimestampNs = sensorTs
             }
             if (eis > 0) framesWithEis++
             if (ois > 0) framesWithOis++
+            each[currentLens.wide?.id]?.let { w ->
+                val t = w.get(CaptureResult.SENSOR_TIMESTAMP) ?: -1L
+                val c = w.get(CaptureResult.SCALER_CROP_REGION)
+                wideWriter?.writeLine(
+                    String.format(
+                        Locale.US,
+                        "%d,%d,%d,%d,%.5f,%d,%d,%d,%d,%d",
+                        frameCounter, if (t > 0L) cameraClock.toBoottime(t, bootNow, System.nanoTime()) else -1L,
+                        w.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: -1L, w.get(CaptureResult.SENSOR_SENSITIVITY) ?: -1,
+                        w.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f, w.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L,
+                        c?.left ?: -1, c?.top ?: -1, c?.right ?: -1, c?.bottom ?: -1
+                    )
+                )
+            }
             writer.writeLine(
                 String.format(
                     Locale.US,
                     "%d,%d,%d,%d,%d,%d,%.3f,%.3f,%.5f,%d,%d,%d,%s,%d,%d,%d,%d",
                     frameCounter++, sensorTs, bootNow, System.currentTimeMillis(), exp, sens,
-                    result.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm,
+                    main.get(CaptureResult.LENS_FOCAL_LENGTH) ?: currentLens.focalLengthMm,
                     zoom,
-                    result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f,
-                    result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L,
+                    main.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: -1f,
+                    main.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) ?: -1L,
                     ois, eis, phys,
                     crop?.left ?: -1, crop?.top ?: -1, crop?.right ?: -1, crop?.bottom ?: -1
                 )
@@ -603,7 +699,9 @@ class CameraSurveyController(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val zRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
             if (zRange != null) {
-                val clamped = lens.zoomRatio.coerceIn(zRange.lower, zRange.upper)
+                // At 1.0 the ultrawide is cropped to near the main lens's view; zoomed out both give their whole sensor.
+                val wanted = if (wideEncoder != null) zRange.lower else lens.zoomRatio
+                val clamped = wanted.coerceIn(zRange.lower, zRange.upper)
                 req.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
             }
         }
@@ -651,6 +749,26 @@ class CameraSurveyController(
     private fun bitrateFor(p: VideoPreset): Int {
         val share = actualVideoSize.width.toDouble() * actualVideoSize.height / (p.width.toDouble() * p.height)
         return (p.bitrateBps * share.coerceIn(0.6, 1.0)).toInt()
+    }
+
+    /** Same bits per pixel as the main video. */
+    private fun wideBitrate(s: Size): Int {
+        val p = activeSettings.videoPreset
+        return (p.bitrateBps.toLong() * s.width * s.height / (p.width.toLong() * p.height)).toInt()
+    }
+
+    /** Everything a recording writes, for the time-left display. */
+    fun totalBitrate(): Int =
+        activeSettings.videoPreset.bitrateBps + (if (currentLens.wide != null) wideSize?.let { wideBitrate(it) } ?: 0 else 0)
+
+    /** 16:9 sizes of the ultrawide at the preset's frame rate, largest first. */
+    private fun wideSizes(wide: WideLens): List<Size> {
+        val map = cameraManager.getCameraCharacteristics(wide.id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val p = activeSettings.videoPreset
+        return map?.getOutputSizes(MediaCodec::class.java).orEmpty()
+            .filter { it.width <= p.width && it.width * 9 == it.height * 16 && it.width >= 1280 }
+            .filter { map!!.getOutputMinFrameDuration(MediaCodec::class.java, it) <= 1_000_000_000L / p.fps * 102 / 100 }
+            .sortedByDescending { it.width }
     }
 
     private fun pickFpsRange(chars: CameraCharacteristics, targetFps: Int, fixed: Boolean): Range<Int>? {
@@ -741,6 +859,9 @@ class CameraSurveyController(
             out.add(buildLensOption(primaryId, chars, zRange.lower, String.format(Locale.US, "%.1fx UW", zRange.lower)))
         }
         out.add(buildLensOption(primaryId, chars, 1.0f, "1.0x MAIN"))
+        findWideLens(primaryId, chars)?.let {
+            out.add(buildLensOption(primaryId, chars, 1.0f, "MAIN + WIDE").copy(wide = it))
+        }
         // No 2x stop: the telephoto is not open to other apps, so 2x here is only a crop of the main camera.
 
         // Also add any other standalone rear camera IDs exposed directly in cameraIdList
@@ -751,6 +872,22 @@ class CameraSurveyController(
             }
         }
         return out
+    }
+
+    /** The main lens and a wider one behind this camera, if apps may use them separately. */
+    private fun findWideLens(logicalId: String, chars: CameraCharacteristics): WideLens? {
+        fun focal(c: CameraCharacteristics) = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
+        fun view(c: CameraCharacteristics) = (c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: 0f) / focal(c)
+        return try {
+            val lenses = chars.physicalCameraIds.associateWith { cameraManager.getCameraCharacteristics(it) }.filterValues { focal(it) > 0f }
+            val main = lenses.entries.firstOrNull { kotlin.math.abs(focal(it.value) - focal(chars)) < 0.01f } ?: return null
+            val (id, c) = lenses.entries.filter { it.key != main.key }.maxByOrNull { view(it.value) } ?: return null
+            if (view(c) < view(main.value) * 1.2f) return null
+            val size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!
+            WideLens(main.key, id, focal(c), size.width, size.height)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun pickDefaultLensIndex(options: List<CameraLensOption>): Int {
@@ -897,6 +1034,23 @@ class CameraSurveyController(
             put("frames_with_ois_on", framesWithOis)
             put("active_physical_id", activePhysicalId)
             put("camera_restarts", cameraRestarts)
+            l.wide?.let { w ->
+                put("wide", JSONObject().apply {
+                    put("physical_id", w.id)
+                    put("main_physical_id", w.mainId)
+                    put("focal_length_mm", w.focalLengthMm.toDouble())
+                    put("sensor_width_mm", w.sensorWidthMm.toDouble())
+                    put("sensor_height_mm", w.sensorHeightMm.toDouble())
+                    put("video_width", wideSize?.width ?: 0)
+                    put("video_height", wideSize?.height ?: 0)
+                    put("video_frames", wideFrames)
+                    put("video_segments", wideSegments)
+                    put("ended_early", wideEnded)
+                    val c = cameraManager.getCameraCharacteristics(w.id)
+                    c.get(CameraCharacteristics.LENS_POSE_TRANSLATION)?.let { put("pose_translation_m", JSONArray(it.map { v -> v.toDouble() })) }
+                    c.get(CameraCharacteristics.LENS_POSE_ROTATION)?.let { put("pose_rotation", JSONArray(it.map { v -> v.toDouble() })) }
+                })
+            }
             put("video_frames", encodedFrames)
             put("video_segments", segments)
             put("audio_start_elapsed_realtime_ns", audioStartNs)

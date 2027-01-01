@@ -29,13 +29,15 @@ def dump(path, header, rows):
         w.writerows(rows)
 
 
-def main():
+def run(stamped_by_main):
+    """stamped_by_main: the phone puts the main lens's time on the ultrawide's video, as the OnePlus 13R does."""
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "session.json").write_text(json.dumps({
             "schema_version": 2, "status": "complete", "session_id": "sim", "display_rotation": 1,
             "boottime_minus_monotonic_ns": MONO,
-            "camera": {"label": "sim", "video_width": 3840, "video_height": 2160, "target_fps": 30},
+            "camera": {"label": "sim", "video_width": 3840, "video_height": 2160, "target_fps": 30,
+                       "wide": {"video_width": 3264, "video_height": 1836}},
             "counts": {"gnss_raw_rows": 100, "gnss_carrier_phase_rows": 90}}))
         ft = np.arange(0, 40, 1 / 30)
         ts = T0 + (ft * 1e9).astype(np.int64)
@@ -45,6 +47,12 @@ def main():
         kept = ts[3:]
         dump(d / "video_frames.csv", "video_frame,segment,frame_in_segment,segment_pts_us,camera_pts_us",
              [(i, i // 600, i % 600, (x - kept[i // 600 * 600]) // 1000, (x - MONO) // 1000) for i, x in enumerate(kept)])
+        # Ultrawide: 8 ms early, other clock, its video misses frames 0-4 and 900.
+        wts = ts - 8_000_000
+        dump(d / "wide_camera.csv", "frame_index,sensor_timestamp_ns", list(enumerate(wts)))
+        wide_kept = [i for i in range(5, len(ts)) if i != 900]
+        dump(d / "wide_frames.csv", "video_frame,segment,frame_in_segment,segment_pts_us,camera_pts_us",
+             [(k, k // 500, k % 500, 0, ((ts if stamped_by_main else wts)[i] - MONO) // 1000) for k, i in enumerate(wide_kept)])
         gt = np.array([t for t in np.arange(-1, 42) if not 30 < t < 36], dtype=float)
         n, e, v, b = truth(np.maximum(gt, 0))
         dump(d / "gps.csv", "fix_elapsed_realtime_ns,fix_utc_ms,lat_deg,lon_deg,alt_wgs84_m,alt_msl_m,speed_mps,bearing_deg,horiz_acc_m",
@@ -66,6 +74,13 @@ def main():
         assert len(rows) == len(kept)
         assert [int(r["elapsed_realtime_ns"]) for r in rows] == list(kept), "wrong frame matched"
         assert (rows[600]["video_file"], rows[600]["frame_in_file"]) == ("video_001.mp4", "0")
+        with (d / "lens_pairs.csv").open() as f:
+            pairs = list(csv.DictReader(f))
+        assert len(pairs) == len(wide_kept), "wrong number of lens pairs"
+        for p in pairs:
+            i = int(p["video_file"][6:9]) * 600 + int(p["frame_in_file"]) + 3
+            k = int(p["wide_file"][5:8]) * 500 + int(p["wide_frame_in_file"])
+            assert wide_kept[k] == i and abs(float(p["wide_minus_main_ms"]) + 8) < 0.01, ("wrong lens pair", p)
         t = (kept - T0) / 1e9
         n, e, _, b = truth(t)
         dn = (np.array([float(r["lat_deg"]) for r in rows]) - LAT0) * M_LAT - n
@@ -84,4 +99,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run(True)
+    run(False)

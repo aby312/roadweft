@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
  * Why not MediaRecorder: it stops at 4 GB (about 17 min of 4K30), a crash loses the whole file, and it hides
  * which camera frame became which video frame. Here every encoded frame keeps its camera timestamp in
  * video_frames.csv, so it can be joined to frames.csv exactly.
+ *
+ * [name] replaces "video" in the file names, for the second lens.
  */
 class SegmentedVideoEncoder(
     private val dir: File,
@@ -29,6 +31,7 @@ class SegmentedVideoEncoder(
     bitrate: Int,
     mime: String,
     private val orientationHint: Int,
+    private val name: String = "video",
     private val onFailure: (String) -> Unit
 ) {
     private val thread = HandlerThread("VideoEncoderThread").apply { start() }
@@ -67,7 +70,7 @@ class SegmentedVideoEncoder(
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             s = codec.createInputSurface()
             index = BufferedCsvWriter(
-                File(dir, "video_frames.csv"),
+                File(dir, "${name}_frames.csv"),
                 "video_frame,segment,frame_in_segment,segment_pts_us,camera_pts_us"
             )
             codec.start()
@@ -121,7 +124,7 @@ class SegmentedVideoEncoder(
     private fun openSegment(pts: Long) {
         closeSegment()
         segment++
-        val file = File(dir, String.format(Locale.US, "video_%03d.mp4", segment))
+        val file = File(dir, String.format(Locale.US, "%s_%03d.mp4", name, segment))
         val m = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         m.setOrientationHint(orientationHint)
         track = m.addTrack(format!!)

@@ -22,6 +22,13 @@ The phone's own exposure adds about 2 to 3 times more gain than the ISO it repor
 ## Focus
 **FOCUS: FAR** locks the lens on the far distance. On the OnePlus 13R's main lens that is about 0.9 dioptres on its own scale, taken from where autofocus sat on a day of driving. App 1.3.2 and older locked it at 0 (**FOCUS: INF**), which blurs the whole picture on that lens. Phones whose lens is not calibrated use autofocus. Checked on a still phone in daylight: houses and power lines across a road are sharp. Not yet checked in a moving car.
 
+## Two lenses at once
+Tap the lens button until it says **MAIN + WIDE**. The ultrawide is then recorded beside the main lens: more verge, kerb and signs, at about 1.7 times the storage. It is only offered on phones that let apps use both lenses. If the ultrawide fails, the app beeps, logs it and carries on with the main lens.
+
+`inspect_survey.py` writes `lens_pairs.csv`, which says which ultrawide frame belongs to each main frame and how far apart they were taken. The lenses are 17 mm apart on the OnePlus 13R, too close for pothole depth: that still comes from the main lens moving along the road.
+
+The app remembers the lens, focus, shutter, video size, raw GPS and microphone choices.
+
 ## ROAD mode: potholes and bumps
 Tap **SHUTTER** until it says **ROAD: 1/1000**. It exposes for the road, not the scenery, and focuses nearer. Needs daylight: in shade the shutter gets slower. It asks for the lens height above the road; depth scales with that number.
 
@@ -59,6 +66,7 @@ All timestamps share one monotonic hardware clock (`SystemClock.elapsedRealtimeN
 | `audio.aac` | Voice notes, only if MIC is on; start time is in `session.json` |
 | `frames.csv` | Every camera frame: `SENSOR_TIMESTAMP`, exposure, ISO, focus, rolling shutter skew, OIS state, active physical camera |
 | `video_frames.csv` | Every frame that is really in the video files, with its camera timestamp. Join to `frames.csv` on time, **not** on row number |
+| `wide_000.mp4`, ..., `wide_frames.csv`, `wide_camera.csv` | Only with MAIN + WIDE: the ultrawide's video, its encoded frames and its camera data |
 | `events.csv` | Camera restarts, stalls, GPS lost and back, IMU stalls, heat warnings |
 | `gps.csv` | Raw `GPS_PROVIDER` (no OS snapping): full-precision lat/lon, WGS84 & MSL altitude, Doppler speed/accuracy, bearing/accuracy, H/V accuracy, sat count & L5 dual-frequency sat count |
 | `gps_fused.csv` | Concurrent Android `FUSED_PROVIDER` stream |

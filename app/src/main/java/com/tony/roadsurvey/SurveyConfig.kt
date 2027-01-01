@@ -37,7 +37,18 @@ data class CameraLensOption(
     val farFocus: Float?,
     val supportsOis: Boolean,
     val intrinsicCalibration: FloatArray?,
-    val lensDistortion: FloatArray?
+    val lensDistortion: FloatArray?,
+    /** Set on the two-lens choice: the ultrawide to record at the same time as the main lens. */
+    val wide: WideLens? = null
+)
+
+/** Two lenses behind one logical camera, recorded together as physical streams. */
+class WideLens(
+    val mainId: String,
+    val id: String,
+    val focalLengthMm: Float,
+    val sensorWidthMm: Float,
+    val sensorHeightMm: Float
 )
 
 data class SurveySettings(

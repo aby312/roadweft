@@ -43,6 +43,16 @@ object PhoneCheck {
             val matched = offsets.maxOf { o -> video.count { near(sensorTs, it + o) } } / video.size.toDouble()
             add(if (matched > 0.95) Level.PASS else Level.FAIL, "Video matched to camera data: ${n(matched * 100, 0)} %")
         }
+        cam.optJSONObject("wide")?.let { w ->
+            val wide = column(File(dir, "wide_frames.csv"), "camera_pts_us")
+            val fps = if (wide.size > 1) (wide.size - 1) * 1e6 / (wide.last() - wide.first()) else 0.0
+            val ended = w.optString("ended_early")
+            add(
+                if (ended.isEmpty() && fps > target * 0.95) Level.PASS else Level.WARN,
+                "Second lens: ${w.getInt("video_width")}x${w.getInt("video_height")}, ${n(fps)} of $target fps" +
+                    if (ended.isEmpty()) "" else ", stopped: $ended"
+            )
+        }
         val clock = cam.getString("clock")
         add(
             if (clock == "unknown") Level.WARN else Level.PASS,
