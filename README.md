@@ -2,7 +2,7 @@
 
 Records road video, GNSS and IMU on one clock, for building sim tracks. Android 10 or newer. Built on a OnePlus 13R; other phones adapt automatically but are untested until they pass the phone check.
 
-Called Roadweft until 2 Jan 2027. The app ID stays `app.roadweft`, so updates install over older versions and keep their recordings. The GitHub repo is still `roadweft`. (The code package is still `com.tony.roadsurvey`.)
+Called Roadweft until 2 Jan 2027. The app ID stays `app.roadweft`, so updates install over older versions and keep their recordings. (The code package is still `com.tony.roadsurvey`.)
 
 ## Using another phone
 1. Install the APK, allow **Camera** and **Precise location**, and set the app's battery use to **Unrestricted**.
