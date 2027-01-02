@@ -29,7 +29,7 @@ def dump(path, header, rows):
         w.writerows(rows)
 
 
-def run(stamps, late_ms):
+def run(stamps, late_ms, wander=False):
     """stamps, as the OnePlus 13R does in turn:  main: both videos carry the main lens's time
     wide: both carry the ultrawide's, and 9 in 10 main frames are logged with it too.  own: each carries its own.
     late_ms: how long after the main lens the ultrawide exposes; over half a frame, the one before is nearer."""
@@ -44,6 +44,9 @@ def run(stamps, late_ms):
         ft = np.arange(0, 40, 1 / 30)
         ts = T0 + (ft * 1e9).astype(np.int64)
         wts = ts + late_ms * 1_000_000
+        if wander:  # a busy phone: a frame later for a while, then a new steady gap
+            wts[500:800] += 33_333_333
+            wts[800:] += 7_000_000
         logged = np.where(np.arange(len(ts)) % 10 > 0, wts, ts) if stamps == "wide" else ts
         dump(d / "frames.csv", "frame_index,sensor_timestamp_ns,exposure_time_ns,ois_mode",
              [(i, x, 4_000_000, 0) for i, x in enumerate(logged)])
@@ -80,12 +83,14 @@ def run(stamps, late_ms):
         assert (rows[600]["video_file"], rows[600]["frame_in_file"]) == ("video_001.mp4", "0")
         with (d / "lens_pairs.csv").open() as f:
             pairs = list(csv.DictReader(f))
-        shift = 1 if late_ms > 17 else 0
-        assert len(pairs) == len(wide_kept) - shift, "wrong number of lens pairs"
+        true_wide = wts[wide_kept]
+        apart = np.array([np.abs(true_wide - x).min() for x in kept]) / 1e6
+        assert abs(len(pairs) - (apart < 17).sum()) <= 2, "wrong number of lens pairs"
         for p in pairs:
-            i = int(p["video_file"][6:9]) * 600 + int(p["frame_in_file"]) + 3
+            i = int(p["video_file"][6:9]) * 600 + int(p["frame_in_file"])
             k = int(p["wide_file"][5:8]) * 500 + int(p["wide_frame_in_file"])
-            assert wide_kept[k] == i - shift and abs(float(p["wide_minus_main_ms"]) - late_ms + shift * 1000 / 30) < 0.01, ("wrong lens pair", p)
+            real = (true_wide[k] - kept[i]) / 1e6
+            assert abs(real - float(p["wide_minus_main_ms"])) < 0.01 and abs(abs(real) - apart[i]) < 0.01, ("wrong lens pair", p)
         t = (kept - T0) / 1e9
         n, e, _, b = truth(t)
         dn = (np.array([float(r["lat_deg"]) for r in rows]) - LAT0) * M_LAT - n
@@ -106,3 +111,4 @@ def run(stamps, late_ms):
 if __name__ == "__main__":
     for stamps, late_ms in (("main", -8), ("wide", -8), ("own", -8), ("main", 18)):
         run(stamps, late_ms)
+    run("main", -8, wander=True)
